@@ -1,0 +1,93 @@
+"""Orchestrator: input -> evidence -> analysis -> identity -> sections -> GoodBarber.
+
+Each stage is cached in runs/<run_id>/<stage>.json. `log` receives human-readable
+progress lines (streamed to the UI).
+"""
+from __future__ import annotations
+
+from typing import Callable, Optional
+
+from . import cache
+from .ai import Analysis, analyze, design_sections
+from .goodbarber import get_adapter
+from .identity import build_identity
+from .models import AppPlan, BusinessInput, Evidence, Section, SourceKind, VisualIdentity
+from .preview import render_preview
+
+Log = Callable[[str], None]
+
+
+def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool = True,
+        run_id: Optional[str] = None) -> AppPlan:
+    rid = run_id or cache.make_run_id(inp.name, inp.url)
+    if fresh:
+        cache.clear(rid)
+    cache.save(rid, "input", inp.model_dump())
+    log(f"▶ Run {rid}")
+
+    # 1. Sources
+    if (c := cache.load(rid, "evidence")) is not None:
+        ev = Evidence.model_validate(c)
+        log("1/5 Sources (cache)")
+    else:
+        log("1/5 Collecte des sources")
+        from .sources import gather
+        ev = gather(inp, log=log)
+        cache.save(rid, "evidence", ev.model_dump())
+    kinds = {}
+    for s in ev.sources:
+        kinds[s.kind.value] = kinds.get(s.kind.value, 0) + 1
+    log(f"   → {len(ev.sources)} sources {kinds}, {len(ev.images)} images, réseaux: {list(ev.socials)}")
+
+    # 2. Analysis
+    if (c := cache.load(rid, "analysis")) is not None:
+        an = Analysis.model_validate(c)
+        log("2/5 Analyse (cache)")
+    else:
+        log("2/5 Compréhension de l'activité et des publics")
+        an = analyze(inp, ev, log=log)
+        cache.save(rid, "analysis", an.model_dump())
+    log(f"   → {an.profile.category} | publics: {[a.name for a in an.profile.audiences]}")
+
+    # 3. Identity
+    log("3/5 Identité visuelle")
+    ident = build_identity(ev, an.category_key, log=log)
+    if an.font_heading:
+        ident.font_heading = an.font_heading
+    if an.font_body:
+        ident.font_body = an.font_body
+    if an.identity_notes:
+        ident.rationale += f". {an.identity_notes}"
+    cache.save(rid, "identity", ident.model_dump())
+    log(f"   → {ident.found_or_proposed}: {ident.primary} / {ident.accent}")
+
+    # 4. Sections + content
+    if (c := cache.load(rid, "sections")) is not None:
+        sections = [Section.model_validate(x) for x in c]
+        log("4/5 Sections (cache)")
+    else:
+        log("4/5 Organisation des sections et du contenu")
+        sections = design_sections(inp, ev, an, ident, log=log)
+        cache.save(rid, "sections", [s.model_dump() for s in sections])
+    log(f"   → {len(sections)} sections: {[s.title for s in sections]}")
+
+    warnings = []
+    if not any(s.kind == SourceKind.website for s in ev.sources):
+        warnings.append("Aucun site web exploité")
+    if not ev.logo_url:
+        warnings.append("Logo non trouvé")
+    plan = AppPlan(run_id=rid, input=inp, app_name=an.app_name, tagline=an.tagline, profile=an.profile,
+                   identity=ident, sections=sections, warnings=warnings,
+                   evidence_summary={"sources": kinds, "images": len(ev.images), "socials": ev.socials,
+                                     "contact": ev.contact, "urls": [s.url for s in ev.sources if s.url][:30]})
+    cache.save(rid, "app_plan", plan.model_dump())
+    (cache.run_dir(rid) / "preview.html").write_text(render_preview(plan), encoding="utf-8")
+
+    # 5. GoodBarber
+    if publish:
+        adapter = get_adapter()
+        log(f"5/5 Création dans GoodBarber ({adapter.mode})")
+        result = adapter.publish(plan, log=log)
+        cache.save(rid, "goodbarber_result", result)
+    log("✔ Terminé")
+    return plan
