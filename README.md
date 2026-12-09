@@ -10,26 +10,44 @@ BusinessInput ─► 1 sources ─► 2 analyse (IA) ─► 3 identité ─► 4
                     └──────────── runs/<run_id>/*.json (cache par étape) ──────► app_plan.json ┘
 ```
 
-## Démarrage
+## Démarrage (Windows / PowerShell)
 
-```bash
-python -m venv .venv && source .venv/bin/activate
+Une commande par ligne :
+
+```powershell
+git clone https://github.com/yassvr/goodbarber-app-generator
+cd goodbarber-app-generator
+python -m venv .venv
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # une seule fois, si l'activation est bloquée
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-cp .env.example .env        # mettre les clés ici, jamais dans le code
+Copy-Item .env.example .env
+notepad .env                                          # mettre les clés ici, jamais dans le code
 python cli.py "U Fornu" --url https://exemple.fr --city Ajaccio
-open runs/<run_id>/preview.html
-uvicorn api:app --reload    # API pour le front
-pytest -q                   # test bout-en-bout hors ligne (site fixture, sans clés)
+start runs\<run_id>\preview.html
+pytest -q                                             # test hors ligne (site fixture, sans clés)
 ```
 
-Front (Next.js, dossier `web/`) :
+Front (Next.js, dossier `web/`), deux fenêtres PowerShell :
 
-```bash
-uvicorn api:app --port 8000          # terminal 1
-cd web && npm install && npm run dev  # terminal 2 -> http://localhost:3000
+```powershell
+# fenêtre 1 (venv activé, à la racine du repo)
+uvicorn api:app --port 8000
+# fenêtre 2
+cd web
+npm install
+npm run dev
+# puis ouvrir http://localhost:3000
 ```
 `web/.env.local` : `NEXT_PUBLIC_API_URL=http://localhost:8000` (valeur par défaut).
-Écran : formulaire → étapes en direct (SSE) → onglets Analyse / Sections / GoodBarber / Sources + maquette téléphone.
+
+<details><summary>macOS / Linux</summary>
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt && cp .env.example .env
+```
+</details>
 
 Sans aucune clé, tout tourne quand même : analyse heuristique + adaptateur GoodBarber en **dry-run**
 (écrit `app_plan.json`, `goodbarber_setup.md`, flux RSS par section, `preview.html`).
