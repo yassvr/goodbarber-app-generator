@@ -76,13 +76,18 @@ def checklist_md(plan: AppPlan) -> str:
         f"- Logo : {i.logo_url or '(à fournir)'}", f"- Origine : {i.found_or_proposed} ({i.rationale})", "",
         "## 2. Sections (Back office > Structure > Ajouter une section)",
     ]
+    todo = [
+        "", "## À faire à la main (non modifiable par l'API GoodBarber)",
+        f"- **Titre de l'accueil** : back-office > Structure > Accueil > Titre, remplacer le nom du modèle par « {plan.app_name[:30]} »",
+        "- **Barre d'onglets** : back-office > Structure > Barre d'onglets, mettre nos rubriques à la place de « Mon compte » / « Réglages »",
+    ]
     for n, s in enumerate(plan.sections, 1):
         lines.append(f"{n}. **{s.title}** - type GoodBarber : {GB_SECTION[s.type]} - icône `{s.icon}` - {len(s.items)} élément(s)")
         if s.why:
             lines.append(f"   - Pourquoi : {s.why}")
         if s.type in (SectionType.article, SectionType.gallery, SectionType.catalog, SectionType.events):
             lines.append(f"   - Source RSS : `/feeds/{plan.run_id}/{s.id}.xml`")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + todo) + "\n"
 
 
 class DryRunAdapter:
@@ -128,7 +133,8 @@ class McpAdapter(DryRunAdapter):
         try:
             out = mcp_adapter.publish(plan, log)
         except BaseException as e:  # MCP injoignable, jeton expiré... : on reste sur l'export local
-            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            from ..cancel import FLAG
+            if isinstance(e, (KeyboardInterrupt, SystemExit)) or (FLAG.get() is not None and FLAG.get().is_set()):
                 raise
             from .mcp_client import LOGIN_HINT
             msg = LOGIN_HINT if LOGIN_HINT in _all_messages(e) else f"{type(e).__name__}: {e}"

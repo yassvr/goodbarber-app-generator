@@ -83,7 +83,8 @@ def test_publish_with_fake_server():
     art = [c for c in content if c["type"] == "article"]
     assert "Source" in art[0]["blocks"][-1]["text"] and "automatiquement" in art[1]["blocks"][-1]["text"]
     col = next(c for c in gb.calls if c[0] == "myapp_change" and c[1]["target"].get("part") == "palette")
-    assert {"intent": "colors", "item": "main.color_1", "detail": "color", "value": "#112233"} in col[1]["changes"]
+    # fond des pages clair (texte foncé lisible), la marque reste dans la barre du haut et les accents
+    assert {"intent": "colors", "item": "main.color_1", "detail": "color", "value": "#FFFFFF"} in col[1]["changes"]
     assert {"intent": "colors", "item": "header.title", "detail": "color", "value": "#FFFFFF"} in col[1]["changes"]
     assert pub.preview_url == "https://preview.goodbarber.example/abc"
     hidden = [c[1]["target"] for c in gb.calls if c[0] == "myapp_change"

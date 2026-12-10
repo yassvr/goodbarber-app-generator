@@ -419,6 +419,13 @@ function PreviewPanel({ runId, gb, onRefresh }: { runId: string; gb: GbPreview |
           <p className="text-center text-xs text-slate-500">Scannez avec un téléphone pour voir l&apos;app en plein écran (lien valable 1 h).</p>
         </div>
         <button onClick={onRefresh} className="w-full text-xs text-slate-500 underline">Renouveler le lien</button>
+        <div className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p className="font-semibold">À faire à la main dans GoodBarber</p>
+          <p className="mt-1">
+            Le titre de l&apos;accueil et la barre d&apos;onglets ne sont pas modifiables par l&apos;API : renommez
+            l&apos;accueil dans Structure &gt; Accueil (détails dans l&apos;onglet GoodBarber).
+          </p>
+        </div>
         <details className="text-sm text-slate-500">
           <summary className="cursor-pointer">Voir la maquette générée (avant publication)</summary>
           <iframe src={previewUrl(runId)} className="mt-2 h-[760px] w-full rounded-2xl bg-slate-200" title="Maquette" />

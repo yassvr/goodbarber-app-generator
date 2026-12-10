@@ -71,7 +71,7 @@ CTA = {
     "person": ("Me suivre", ("social", "videos", "events", "url", "contact")),
     "municipality": ("Contacter la mairie", ("phone", "contact", "url")),
     "sport": ("Essai gratuit", ("url", "contact", "phone")),
-    "association": ("Nous rejoindre", ("url", "contact", "phone")),
+    "association": ("Nous soutenir", ("url", "social", "contact", "events", "phone")),
     "brand": ("Découvrir", ("url", "social", "contact")),
     "hospitality": ("Réserver", ("phone", "url", "map")),
     "shop": ("Nous rendre visite", ("map", "phone", "url")),
@@ -327,14 +327,13 @@ def provenance_html(it: ContentItem) -> str:
     """Mention collecté / généré ajoutée en fin de contenu (demandé par le brief)."""
     if not config.GOODBARBER_MARK_PROVENANCE:
         return ""
-    src = it.source_url or it.link
+    src = it.source_url or it.link or ""
+    dom = (urlparse(src).netloc or "").removeprefix("www.") if src.startswith("http") else ""
+    # nom du site en texte simple : les liens sont retirés par certains blocs GoodBarber (« Source : » vide)
     if it.generated:
         base = "Texte rédigé automatiquement à partir des informations publiques"
-        return f"<p><em>{base}" + (f" (<a href=\"{html.escape(src)}\">source</a>)" if src else "") + ".</em></p>"
-    if src:
-        dom = urlparse(src).netloc or src
-        return f"<p><em>Source : <a href=\"{html.escape(src)}\">{html.escape(dom)}</a></em></p>"
-    return ""
+        return f"<p><em>{base}" + (f" ({html.escape(dom)})" if dom else "") + ".</em></p>"
+    return f"<p><em>Source : {html.escape(dom)}</em></p>" if dom else ""
 
 
 def clean_text(b: str) -> str:
@@ -388,6 +387,7 @@ class McpPublisher:
         self.ours: set[str] = set()
         self.used_ids: set[str] = set()
         self._photo_shape: tuple | None = None
+        self.filled: set[str] = set()  # ids des pages avec au moins un contenu publié
         self._photo_err_noted = False
         self.created_app_id: str | None = None  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
@@ -521,13 +521,17 @@ class McpPublisher:
         # Couleurs : on lit les adresses modifiables de la palette, puis on les associe par mots-clés
         ok, pal = await self.gb.call("myapp_get_app", {**self.app, "target": {"scope": "app", "part": "palette"},
                                                         "intent": "colors"})
-        pc, ac, sc = i.primary, i.accent, i.secondary
+        from ..identity import contrast, readable_on
+        pc, ac, sc = readable_on(i.primary), i.accent, i.secondary
         on_p = on_color(pc)
+        text = i.text if contrast(i.text, "#FFFFFF") >= 7 else "#1F2328"
+        title = readable_on(sc, ratio=7)
         # Palette GoodBarber (items lus sur une vraie app) -> rôle de nos couleurs, texte toujours contrasté
         mapping = {
             "header.background": pc, "header.title": on_p,
-            "main.color_1": pc, "main.color_2": ac, "main.color_3": sc, "main.color_4": pc,
-            "app.background": i.background,
+            # couleurs principales : 1 = fond des pages, 2 = titres, 3 = texte, 4 = liens / accents
+            "main.color_1": "#FFFFFF", "main.color_2": title, "main.color_3": text, "main.color_4": pc,
+            "app.background": "#FFFFFF",
             "menu.background": "#FFFFFF", "menu.enabled": pc, "menu.disabled": "#9AA5AB",
             "buttons.level1_background": pc, "buttons.level1_text": on_p,
             "buttons.level2_background": "#FFFFFF", "buttons.level2_text": pc, "buttons.level3_text": pc,
@@ -779,6 +783,8 @@ class McpPublisher:
             for k in range(0, len(photos), 10):
                 ok, _ = await self.call("content_add", {"type": "photo", "section_id": sid, "photos": photos[k:k + 10]},
                                         f"galerie {s.title} : {len(photos[k:k + 10])} photo(s)")
+                if ok:
+                    self.filled.add(str(page.get("id")))
             for it in items:
                 self.count(it)
             return
@@ -844,6 +850,11 @@ class McpPublisher:
             same = [d for d in walk(found) if norm(d.get("title", "")) == norm(it.title[:250])] if ok else []
             if same:
                 cid = as_int(same[0].get("id") or same[0].get("content_id"))
+                if cid and args["status"] == "published" and str(same[0].get("status") or "published") != "published":
+                    await self.call("content_change", {"type": ctype, "content_id": cid, "status": "published"},
+                                    f"{ctype} {it.title[:40]} : republié")  # brouillon d'un run précédent
+                if args["status"] == "published":
+                    self.filled.add(str(page.get("id")))
                 if ctype == "map" and cid:
                     await self.call("content_change", {"type": "map", "content_id": cid, "address": args["address"],
                                                        "latitude": args["latitude"], "longitude": args["longitude"]},
@@ -862,6 +873,8 @@ class McpPublisher:
                                     f"{ctype} {it.title[:40]} ({'généré' if it.generated else 'collecté'})")
             if ok:
                 self.count(it)
+                if args["status"] == "published":
+                    self.filled.add(str(page.get("id")))
 
     async def social_pages(self, existing: dict) -> None:
         # Le MCP refuse encore les pages facebook_link, instagram_link... (missing_option) :
@@ -935,7 +948,7 @@ class McpPublisher:
                 kept.append(b)
                 continue
             page = str(b.get("page"))
-            if page in keep_ids and page not in seen_pages:
+            if page in keep_ids and page not in seen_pages and page in self.filled:
                 seen_pages.add(page)
                 kept.append(b)
                 continue
@@ -951,8 +964,9 @@ class McpPublisher:
         shown = {str(b.get("page")) for b in kept}
         room = 20 - len(kept)
         for p in mine:
+            # une page vide donnerait des vignettes grises sur l'accueil : seulement les pages remplies
             if str(p.get("type") or "") in ("articles", "events", "photo_galleries", "videos", "map", "") \
-                    and str(p.get("id")) not in shown:
+                    and str(p.get("id")) not in shown and str(p.get("id")) in self.filled:
                 if room <= 0:
                     self.step(f"bloc d'accueil {p.get('name')}", False, "accueil plein (20 blocs), bloc non ajouté")
                     continue
@@ -1081,7 +1095,7 @@ class McpPublisher:
                 if ok:
                     self.step("titre de l'accueil", True, title)
                     return
-        self.info("titre de l'accueil", "non modifiable par le serveur")
+        self.info("titre de l'accueil", f"à renommer à la main en « {title} » (back-office > Accueil)")
 
     async def home_layout(self) -> None:
         """Accueil façon vraie app : héros (nom, photo, accroche, bouton) en haut, nos rubriques, mentions en bas."""
@@ -1111,7 +1125,9 @@ class McpPublisher:
                    "videos": {"page": videos_page} if videos_page else None}
         cta_link = next((targets[k] for k in prefs if targets.get(k)), None) or next(
             (v for v in targets.values() if v), None)
-        if cta_link and "phone" in cta_link and kind not in ("hospitality", "municipality", "sport"):
+        if cta_link and "phone" in cta_link and kind == "association":
+            cta_label = "Nous contacter"
+        elif cta_link and "phone" in cta_link and kind not in ("hospitality", "municipality", "sport"):
             cta_label = "Appeler"
         elif cta_link and "page" in cta_link and cta_link["page"] == contact_page and kind == "person":
             cta_label = "Me contacter"

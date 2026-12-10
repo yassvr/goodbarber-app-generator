@@ -113,7 +113,8 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
 
     # 3. Identité
     log("3/6 Identité visuelle")
-    ident = build_identity(ev, an.category_key, log=log)
+    about = " ".join([inp.name, inp.description or "", an.profile.category, an.profile.summary, " ".join(an.profile.activities)])
+    ident = build_identity(ev, an.category_key, log=log, about=about)
     if an.font_heading:
         ident.font_heading = an.font_heading
     if an.font_body:
