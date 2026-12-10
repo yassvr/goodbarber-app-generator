@@ -142,9 +142,14 @@ def build_identity(ev: Evidence, category: str = "default", log=lambda *_: None,
     primary = readable_on(primary)
     secondary = readable_on(darken(primary, 0.55), ratio=7)
     text = "#1F2328"
-    return VisualIdentity(
+    ident = VisualIdentity(
         primary=primary, secondary=secondary, accent=accent, background="#FFFFFF", text=text,
         font_heading=style[3], font_body=style[4], logo_url=ev.logo_url,
         found_or_proposed="found" if found else "proposed",
         rationale=("Couleurs extraites du logo/site" if found else f"Palette proposée pour la catégorie '{category}'"),
     )
+    # règles de design : fond neutre clair, contrastes WCAG AA, accent distinct de la marque
+    from ..design_rules import fix_identity
+    for f in fix_identity(ident):
+        log(f"  palette : {f}")
+    return ident

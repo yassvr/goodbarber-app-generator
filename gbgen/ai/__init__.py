@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from ..models import BusinessInput, BusinessProfile, ContentItem, Evidence, Section, SectionType, SourceKind, VisualIdentity
 from . import fallback, llm
+from .. import design_rules as dr
 
 SYSTEM = (
     "Tu es un expert en stratégie digitale et en conception d'applications mobiles GoodBarber "
@@ -83,7 +84,7 @@ class Analysis(BaseModel):
 
 
 class SectionsPlan(BaseModel):
-    sections: list[Section] = Field(description="5 à 8 sections. La première est de type home.")
+    sections: list[Section] = Field(description=f"{dr.SECTIONS_MIN} à {dr.SECTIONS_MAX} sections. La première est de type home.")
 
 
 def _note_backup(log) -> None:
@@ -110,6 +111,9 @@ def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None, ask=None) -> 
         evidence_digest(inp, ev)
         + "\n\nAnalyse cette entreprise: résumé, catégorie, activités, publics cibles et leurs besoins, "
           "ton de communication, faits clés vérifiés. Propose un nom d'app et un slogan."
+          f" Nom d'app : {dr.APP_NAME_MAX} caractères au plus ; slogan : {dr.TAGLINE_MAX} caractères au plus."
+          " Polices et ambiance (identity_notes) : respecte les règles ci-dessous."
+        + dr.rules("couleurs", "typographie")
         + type_hint(inp)
     )
     try:
@@ -149,7 +153,7 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
     prompt = (
         evidence_digest(inp, ev)
         + f"\n\n# Analyse\n{analysis.model_dump_json(indent=1)}"
-        + "\n\nConçois l'application GoodBarber: 5 à 8 sections adaptées aux publics identifiés. "
+        + f"\n\nConçois l'application GoodBarber: {dr.SECTIONS_MIN} à {dr.SECTIONS_MAX} sections (accueil compris) adaptées aux publics identifiés. "
           "Types disponibles: home, article, custom_page, gallery, events, maps, contact, video, social, catalog, links. "
           "Pour chaque section: id (slug), titre court, icône (nom simple), 'why' (justification liée à un public), "
           "et des items de contenu réels tirés des sources (texte réécrit proprement, image_url choisie dans la liste, "
@@ -161,6 +165,7 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
         + (f"\nRubriques attendues pour ce type d'activité (si une page source existe) : "
            + ", ".join(t[1] for t in fallback.TEMPLATES.get(analysis.category_key, [])) + "."
            if fallback.TEMPLATES.get(analysis.category_key) else "")
+        + dr.rules("textes", "images", "structure")
         + type_hint(inp)
         + ("\nCes rubriques métier sont obligatoires dès qu'une page source correspond (garde ces titres)."
            if fallback.TEMPLATES.get(analysis.category_key) else "")
@@ -189,9 +194,11 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
 
 class PageText(BaseModel):
     id: str = Field(description="id de la rubrique, recopié")
-    intro: str = Field(description="2 à 3 phrases d'accroche, claires et chaleureuses")
-    points: list[str] = Field(default_factory=list, description="3 à 6 points courts (une ligne chacun)")
-    cta: str = Field(default="", description="appel à l'action d'une phrase (ex. « Devenez bénévole : écrivez-nous ! »)")
+    intro: str = Field(description=f"2 à 3 phrases d'accroche, claires et chaleureuses ({dr.PARA_MAX} caractères au plus)")
+    points: list[str] = Field(default_factory=list, description=f"{dr.POINTS_MIN} à {dr.POINTS_MAX} points courts "
+                              f"(une ligne, {dr.POINT_MAX} caractères au plus chacun)")
+    cta: str = Field(default="", description=f"un seul appel à l'action, verbe en tête, {dr.CTA_MAX} caractères au plus "
+                     "(ex. « Devenez bénévole : écrivez-nous ! »)")
 
 
 class PagesText(BaseModel):
@@ -200,11 +207,12 @@ class PagesText(BaseModel):
 
 def _page_html(p: PageText) -> str:
     import html as h
-    out = "".join(f"<p>{h.escape(x.strip())}</p>" for x in re.split(r"\n\s*\n", p.intro) if x.strip())
-    if p.points:
-        out += "<ul>" + "".join(f"<li>{h.escape(x.strip(' -•'))}</li>" for x in p.points if x.strip()) + "</ul>"
+    out = "".join(f"<p>{h.escape(x)}</p>" for raw in re.split(r"\n\s*\n", p.intro) for x in dr.split_para(raw))
+    pts = [dr.short(x.strip(" -•"), dr.POINT_MAX) for x in p.points if x.strip(" -•")][:dr.POINTS_MAX]
+    if pts:
+        out += "<ul>" + "".join(f"<li>{h.escape(x)}</li>" for x in pts) + "</ul>"
     if p.cta.strip():
-        out += f"<p><strong>{h.escape(p.cta.strip())}</strong></p>"
+        out += f"<p><strong>{h.escape(dr.short(p.cta.strip(), dr.CTA_MAX))}</strong></p>"
     return out
 
 
@@ -228,7 +236,8 @@ def polish_pages(inp: BusinessInput, sections: list[Section], log=lambda *_: Non
         prompt = (f"Entité : {inp.name}. Réécris le texte de chaque rubrique de son application mobile.\n"
                   "Pour chaque rubrique : garde UNIQUEMENT les informations qui concernent le sujet de la rubrique "
                   "(ex. « Adhérer » : comment rejoindre, devenir bénévole, adhérer ; pas les remerciements d'un événement), "
-                  "n'invente rien (ni prix, ni date, ni chiffre), style court et lisible sur téléphone.\n")
+                  "n'invente rien (ni prix, ni date, ni chiffre), style court et lisible sur téléphone.\n"
+                  + dr.rules("textes"))
         for s in todo:
             txt = "\n\n".join((it.body or it.summary) for it in s.items)[:2500]
             prompt += f"\n## id={s.id} | rubrique « {s.title} »\n{txt}\n"
