@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { feedUrl, gbPreviewQr, getGbPreview, getPlan, getSetup, guessTypeRemote, previewUrl, startRun, streamRun } from "@/lib/api";
+import { feedUrl, gbPreviewQr, getGbPreview, getPlan, getSetup, previewUrl, startRun, streamRun } from "@/lib/api";
 import type { GbPreview } from "@/lib/api";
 import type { AppPlan } from "@/lib/types";
-import { APP_TYPES, guessType } from "@/lib/appTypes";
-import type { TypeField } from "@/lib/appTypes";
 
 const STEPS = ["Sources", "Analyse", "Identité", "Sections", "GoodBarber"];
 
@@ -17,25 +15,6 @@ function stepIndex(lines: string[]): number {
     if (l.startsWith("✔")) idx = STEPS.length;
   }
   return idx;
-}
-
-/** Ce que l'utilisateur a tapé dans la grande barre : un nom, un site ou un @compte. */
-function parseQuery(q: string): { kind: "name" | "url" | "handle"; name: string; url?: string; ref?: string } {
-  const t = q.trim();
-  if (/^@[\w.]+$/.test(t)) {
-    const h = t.slice(1);
-    return { kind: "handle", name: h.replace(/[._]/g, " "), ref: `https://instagram.com/${h}` };
-  }
-  if (/^https?:\/\//i.test(t) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t)) {
-    const url = /^https?:/i.test(t) ? t : `https://${t}`;
-    let host = "";
-    try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* lien incomplet */ }
-    const social = /instagram\.com|facebook\.com|tiktok\.com|youtube\.com|helloasso\.com/i.test(host);
-    const slug = social ? (new URL(url).pathname.split("/").filter(Boolean).pop() ?? "") : host.split(".")[0];
-    const name = slug.replace(/[-_.]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-    return social ? { kind: "url", name, ref: url } : { kind: "url", name, url };
-  }
-  return { kind: "name", name: t };
 }
 
 type Glimpse = { kind: "search" | "page" | "ref" | "source" | "data" | "ai"; label: string; host?: string };
@@ -58,10 +37,6 @@ function glimpses(lines: string[]): Glimpse[] {
 
 export default function Home() {
   const [q, setQ] = useState("");
-  const [nameEdit, setNameEdit] = useState<string | null>(null);
-  const [typePick, setTypePick] = useState<string | null>(null); // choix manuel ; sinon type deviné
-  const [typeOpen, setTypeOpen] = useState(false);
-  const [values, setValues] = useState<Record<string, string>>({});
   const [description, setDescription] = useState("");
   const [fresh, setFresh] = useState(false);
   const [dryRun, setDryRun] = useState(false); // « Tester sans publier » : l'app GoodBarber n'est pas modifiée
@@ -74,23 +49,8 @@ export default function Home() {
   const [tab, setTab] = useState<"overview" | "sections" | "goodbarber" | "logs">("overview");
   const [gb, setGb] = useState<GbPreview | null>(null);
 
-  const parsed = parseQuery(q);
-  const name = nameEdit ?? parsed.name;
-  const localGuess = guessType(`${q} ${values.url ?? ""}`);
-  // rien d'évident dans le nom : on demande au serveur (recherche web rapide), après une courte pause de frappe
-  const [remote, setRemote] = useState<{ q: string; type: string } | null>(null);
-  useEffect(() => {
-    const term = name.trim();
-    if (localGuess !== "auto" || term.length < 3 || remote?.q === term) return;
-    const t = setTimeout(async () => setRemote({ q: term, type: await guessTypeRemote(term) }), 600);
-    return () => clearTimeout(t);
-  }, [name, localGuess, remote?.q]);
-  const searching = localGuess === "auto" && name.trim().length >= 3 && remote?.q !== name.trim();
-  const guessed = localGuess !== "auto" ? localGuess : remote?.q === name.trim() ? remote.type : "auto";
-  const typeId = typePick ?? guessed;
-  const appType = APP_TYPES.find((t) => t.id === typeId) ?? APP_TYPES[APP_TYPES.length - 1];
-  // les champs déjà couverts par la barre principale ne sont pas redemandés
-  const fields = appType.fields.filter((f) => !(parsed.url && f.to === "url"));
+  // le client donne seulement un nom (et une description) : l'agent trouve tout le reste, type compris
+  const name = q;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -100,21 +60,11 @@ export default function Home() {
     setError(null);
     setPlan(null);
     setGb(null);
-    // chaque champ du type va au bon endroit : site, ville, liens à explorer ou précisions
-    const val = (f: TypeField) => (values[f.id] ?? "").trim();
-    const filled = fields.filter((f) => val(f));
-    const pick = (to: TypeField["to"]) => filled.find((f) => f.to === to);
-    const details: Record<string, string> = {};
-    filled.filter((f) => f.to === "detail").forEach((f) => (details[f.label] = val(f)));
     try {
       const id = await startRun({
         name: name.trim(),
-        url: parsed.url ?? (pick("url") ? val(pick("url")!) : undefined),
-        city: pick("city") ? val(pick("city")!) : undefined,
         description,
-        references: [...(parsed.ref ? [parsed.ref] : []), ...filled.filter((f) => f.to === "ref").map(val)],
-        app_type: appType.key ?? undefined,
-        details,
+        references: [],
         fresh,
         publish: !dryRun,
       });
@@ -151,14 +101,14 @@ export default function Home() {
           Une présence en ligne<span className="text-accent"> → </span>une app mobile.
         </h1>
         <p className="mt-4 max-w-2xl text-on-hero/90">
-          Donnez un nom, un site ou un compte. L&apos;agent lit le web (site, réseaux, annuaires, presse, open data),
-          comprend l&apos;activité et construit l&apos;app dans GoodBarber.
+          Donnez juste un nom. L&apos;agent trouve le site, les réseaux, les adresses, les images et les vidéos, comprend
+          l&apos;activité et construit l&apos;app dans GoodBarber : couleurs, rubriques, carte et contenus.
         </p>
         </>)}
 
         <div className={`${started ? "mt-6" : "mt-8"} flex flex-col gap-3 rounded-2xl bg-card p-2 shadow-2xl sm:flex-row`}>
-          <input autoFocus value={q} onChange={(e) => { setQ(e.target.value); setNameEdit(null); }} disabled={running}
-            placeholder="Nom, site web ou @compte… ex. U Fornu, fitnesspark.fr, @imuvrini"
+          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} disabled={running}
+            placeholder="Nom de l'entreprise, de l'association, de l'artiste… ex. U Fornu"
             className="font-display min-w-0 flex-1 rounded-xl px-4 py-3 text-xl text-fg bg-transparent outline-none placeholder:text-slate-400" />
           <button disabled={running || !name.trim()}
             className="rounded-xl bg-accent px-6 py-3 font-display text-lg font-bold text-on-accent transition hover:brightness-105 disabled:opacity-40">
@@ -166,50 +116,11 @@ export default function Home() {
           </button>
         </div>
 
-        {q.trim() && !running && (
-          <div className="mt-5 space-y-5">
-            {/* type deviné, modifiable */}
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-on-hero/85">{typePick ? "Type choisi :" : searching ? "L'agent cherche…" : "L'agent pense que c'est :"}</span>
-              <button type="button" onClick={() => setTypeOpen((o) => !o)}
-                className="flex items-center gap-2 rounded-full bg-on-hero/10 px-4 py-1.5 font-semibold ring-1 ring-accent/60 hover:bg-on-hero/15">
-                <span>{appType.icon}</span>{appType.label}<span className="text-accent">▾</span>
-              </button>
-              <span className="text-on-hero/85">· rubriques visées : {appType.screens.join(", ")}</span>
-            </div>
-            {typeOpen && (
-              <div className="flex flex-wrap gap-2">
-                {APP_TYPES.map((t) => (
-                  <button type="button" key={t.id} onClick={() => { setTypePick(t.id); setTypeOpen(false); }}
-                    className={`rounded-full px-3 py-1 text-sm ring-1 transition ${t.id === typeId
-                      ? "bg-accent font-semibold text-on-accent ring-accent" : "bg-on-hero/5 text-on-hero/90 ring-on-hero/40 hover:bg-on-hero/10"}`}>
-                    {t.icon} {t.label}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* champs utiles pour ce type, tous facultatifs sauf le nom */}
-            <div>
-              <p className="mb-2 text-sm font-semibold uppercase tracking-widest text-on-hero/85">Aidez l&apos;agent à viser juste (facultatif)</p>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {parsed.kind !== "name" && (
-                  <DarkField label={`${appType.nameLabel} *`}>
-                    <input required value={name} onChange={(e) => setNameEdit(e.target.value)} className="input-dark" />
-                  </DarkField>
-                )}
-                {fields.map((f) => (
-                  <DarkField key={f.id} label={f.label}>
-                    <input value={values[f.id] ?? ""} onChange={(e) => setValues((v) => ({ ...v, [f.id]: e.target.value }))}
-                      className="input-dark" placeholder={f.placeholder} />
-                  </DarkField>
-                ))}
-                <DarkField label="En quelques mots">
-                  <input value={description} onChange={(e) => setDescription(e.target.value)} className="input-dark"
-                    placeholder="Ce qui rend l'activité unique" />
-                </DarkField>
-              </div>
-            </div>
+        {!running && (
+          <div className="mt-4 space-y-4">
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2}
+              className="input-dark resize-none text-base"
+              placeholder="Description (facultatif) : ce que fait l'entreprise, sa ville, ce que l'app doit mettre en avant…" />
             <div className="flex flex-wrap gap-5 text-sm text-on-hero/90">
               <Toggle checked={dryRun} onChange={setDryRun} label="Tester sans publier" hint="l'app GoodBarber reste intacte" />
               <Toggle checked={fresh} onChange={setFresh} label="Repartir de zéro" hint="ignorer le cache" />
@@ -303,15 +214,6 @@ function ThemePicker() {
         </button>
       ))}
     </div>
-  );
-}
-
-function DarkField({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block text-sm font-semibold text-on-hero/90">
-      {label}
-      <div className="mt-1">{children}</div>
-    </label>
   );
 }
 
@@ -463,7 +365,10 @@ function Overview({ plan }: { plan: AppPlan }) {
           </div>
         </div>
         <p className="mt-3 text-sm">{plan.profile.summary}</p>
-        <p className="mt-2 text-xs text-slate-500">Catégorie : {plan.profile.category} · Ton : {plan.profile.tone}</p>
+        <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-600">
+          <span className="rounded-full bg-brand px-3 py-1 font-semibold text-page">Type détecté : {plan.profile.category}</span>
+          <span>Ton : {plan.profile.tone}</span>
+        </p>
       </Card>
       <Card title="Publics cibles">
         <ul className="space-y-2">
