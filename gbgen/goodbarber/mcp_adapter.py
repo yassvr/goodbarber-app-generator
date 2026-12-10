@@ -65,7 +65,7 @@ ENTITY = [
 ]
 # Bouton du bandeau d'accueil selon l'entité : (libellé, cible préférée parmi phone / url / social / map / contact)
 CTA = {
-    "person": ("Me suivre", ("social", "events", "url", "contact")),
+    "person": ("Me suivre", ("social", "videos", "events", "url", "contact")),
     "municipality": ("Contacter la mairie", ("phone", "contact", "url")),
     "association": ("Nous rejoindre", ("url", "contact", "phone")),
     "brand": ("Découvrir", ("url", "social", "contact")),
@@ -796,6 +796,7 @@ class McpPublisher:
         map_page = next((pid for pid, p in pages.items() if p.get("type") == "map" and pid in self.used_ids), None)
         contact_page = next((pid for pid, p in pages.items() if p.get("type") == "contact" and pid in self.used_ids), None)
         events_page = next((pid for pid, p in pages.items() if p.get("type") == "events" and pid in self.used_ids), None)
+        videos_page = next((pid for pid, p in pages.items() if p.get("type") == "videos" and pid in self.used_ids), None)
         ev = self.plan.evidence_summary or {}
         phone = (ev.get("contact") or {}).get("phone")
         social = next(iter((ev.get("socials") or {}).values()), None)
@@ -806,13 +807,16 @@ class McpPublisher:
                    "social": {"url": social} if social else None,
                    "map": {"page": map_page} if map_page else None,
                    "contact": {"page": contact_page} if contact_page else None,
-                   "events": {"page": events_page} if events_page else None}
+                   "events": {"page": events_page} if events_page else None,
+                   "videos": {"page": videos_page} if videos_page else None}
         cta_link = next((targets[k] for k in prefs if targets.get(k)), None) or next(
             (v for v in targets.values() if v), None)
         if cta_link and "phone" in cta_link and kind not in ("hospitality", "municipality"):
             cta_label = "Appeler"
         elif cta_link and "page" in cta_link and cta_link["page"] == contact_page and kind == "person":
             cta_label = "Me contacter"
+        elif cta_link and "page" in cta_link and cta_link["page"] == videos_page:
+            cta_label = "Écouter"
         elif cta_link and "page" in cta_link and cta_link["page"] == events_page:
             cta_label = "Voir les dates" if kind == "person" else cta_label
         elif not cta_link:

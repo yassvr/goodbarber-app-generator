@@ -192,6 +192,17 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
         body = "\n".join(f"**{k}**: {v}" for k, v in ev.contact.items())
         out.append(Section(id="contact", title="Contact", type=SectionType.contact, icon="phone",
                            items=[ContentItem(title="Contact", body=body)], why="Joindre l'entreprise"))
+    # vidéos : clips / vidéos YouTube qui citent l'entité (lecteur intégré dans l'app)
+    vids, seen_v = [], set()
+    for s in ev.sources:
+        m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/)([\w-]{6,})", s.url or "")
+        if m and about_entity(s.title, name) and m.group(1) not in seen_v:
+            seen_v.add(m.group(1))
+            vids.append(ContentItem(title=re.sub(r"\s*[-|]\s*YouTube$", "", s.title), link=s.url, source_url=s.url,
+                                    image_url=f"https://img.youtube.com/vi/{m.group(1)}/hqdefault.jpg"))
+    if vids:
+        out.append(Section(id="videos", title="Clips" if cat == "person" else "Vidéos", type=SectionType.video,
+                           icon="play", items=vids[:8], why="Voir et écouter"))
     if ev.socials:
         out.append(Section(id="social", title="Réseaux", type=SectionType.social, icon="share",
                            items=[ContentItem(title=k.capitalize(), link=v) for k, v in ev.socials.items()],

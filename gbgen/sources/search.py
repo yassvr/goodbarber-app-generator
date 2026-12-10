@@ -32,12 +32,18 @@ def provider() -> str | None:
 
 
 def search(query: str, n: int = 8) -> list[dict]:
-    """Renvoie [{title, url, snippet}]"""
+    """Renvoie [{title, url, snippet}]. « site:domaine » est géré par chaque fournisseur."""
     p = provider()
+    m = re.search(r"\s*site:(\S+)", query)
+    domain = m.group(1) if m else None
+    if domain and p == "tavily":
+        query = query.replace(m.group(0), "")
     try:
         if p == "tavily":
-            r = httpx.post("https://api.tavily.com/search", timeout=20, json={
-                "api_key": config.TAVILY_API_KEY, "query": query, "max_results": n, "search_depth": "basic"})
+            body = {"api_key": config.TAVILY_API_KEY, "query": query, "max_results": n, "search_depth": "basic"}
+            if domain:
+                body["include_domains"] = [domain]
+            r = httpx.post("https://api.tavily.com/search", timeout=20, json=body)
             r.raise_for_status()
             return [{"title": x.get("title", ""), "url": x["url"], "snippet": x.get("content", "")} for x in r.json().get("results", [])]
         if p == "serper":
@@ -76,7 +82,8 @@ def discover(name: str, city: str | None = None, log=lambda *_: None) -> list[So
         return []
     loc = f" {city}" if city else ""
     queries = [f'"{name}"{loc}', f'"{name}"{loc} avis', f'"{name}"{loc} actualité article',
-               f'"{name}" instagram facebook', f'"{name}" youtube chaîne officielle', f'"{name}" site officiel']
+               f'{name} site:instagram.com', f'{name} site:facebook.com', f'{name} site:youtube.com',
+               f'"{name}" site officiel']
     out, seen = [], set()
     for q in queries:
         for r in search(q):
