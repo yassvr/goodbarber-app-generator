@@ -126,7 +126,7 @@ def social_profile(url: str, name: str) -> bool:
     elif len(parts) != 1:
         return False
     handle = unicodedata.normalize("NFKD", parts[-1].lower()).encode("ascii", "ignore").decode()
-    if re.search(r"\d{3,}$", handle) or re.search(r"(fan|fans|club|lovers|news)$", handle):
+    if re.search(r"\d{3,}$|[._-]\d{1,}$", handle) or re.search(r"(fan|fans|club|lovers|news)$", handle):
         return False
     return any(t in handle for t in _tokens(name))
 
