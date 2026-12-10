@@ -137,3 +137,50 @@ def tidy_plan(plan, ev=None, log=lambda *_: None) -> None:
             seen |= keys
             keep.append(it)
         sec.items = keep
+
+
+OG_IMAGE = re.compile(r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)'
+                      r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:image|twitter:image)', re.I)
+
+
+def fill_images(plan, ev=None, log=lambda *_: None, max_fetch: int = 10) -> None:
+    """Pas de case grise dans l'app : chaque article / événement / page reçoit une image.
+    1) l'image de partage (og:image) de la page source de l'article ; 2) sinon une photo de l'établissement
+    (galerie, accueil, site), différente d'un élément à l'autre."""
+    from urllib.parse import urljoin
+    from .sources import website
+    pool, seen = [], set()
+    for sec in plan.sections:
+        if getattr(sec.type, "value", sec.type) in ("gallery", "home"):
+            for it in sec.items:
+                if it.image_url and _img_key(it.image_url) not in seen:
+                    seen.add(_img_key(it.image_url))
+                    pool.append(it.image_url)
+    for a in (ev.images if ev else []):
+        if a.url.startswith("http") and _img_key(a.url) not in seen and not re.search(r"logo|icon|favicon|\.svg", a.url, re.I):
+            seen.add(_img_key(a.url))
+            pool.append(a.url)
+    fetched, k, n_og, n_pool = 0, 0, 0, 0
+    for sec in plan.sections:
+        typ = getattr(sec.type, "value", sec.type)
+        if typ not in ("article", "events", "custom_page", "maps", "catalog"):
+            continue
+        for it in sec.items:
+            if it.image_url:
+                continue
+            src = it.source_url or it.link or ""
+            if fetched < max_fetch and src.startswith("http") and len(urlparse(src).path.strip("/")) > 0:
+                fetched += 1
+                html_ = website.fetch_html(src) or ""
+                m = OG_IMAGE.search(html_[:200000])
+                img = m and (m.group(1) or m.group(2))
+                if img and not re.search(r"logo|favicon|default", img, re.I):
+                    it.image_url = urljoin(src, _unescape(img))
+                    n_og += 1
+                    continue
+            if pool:
+                it.image_url = pool[k % len(pool)]
+                k += 1
+                n_pool += 1
+    if n_og or n_pool:
+        log(f"   · images ajoutées : {n_og} depuis les articles, {n_pool} photos de l'établissement")

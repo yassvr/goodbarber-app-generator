@@ -400,7 +400,9 @@ def enrich_sections(inp: BusinessInput, ev: Evidence, cat: str, out: list[Sectio
     # 1. actualités : articles du flux RSS du site
     posts = [s for s in ev.sources if s.data.get("feed")]
     if posts:
-        news = next((x for x in out if x.type == SectionType.article), None)
+        # seulement une rubrique d'actualités (pas « Tarifs » ou « Horaires » même si elles sont de type article)
+        news = next((x for x in out if x.type == SectionType.article
+                     and re.search(r"actu|news|blog|conseil|article|journal|nouveaut", _ascii(f"{x.id} {x.title}"))), None)
         if news is None:
             news = Section(id="news", title="Actualités", type=SectionType.article, icon="newspaper", items=[],
                            why="Suivre la vie de la structure")

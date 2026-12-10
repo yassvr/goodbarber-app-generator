@@ -251,6 +251,15 @@ def geocode(query: str) -> tuple[float, float, str] | None:
             return float(js[0]["lat"]), float(js[0]["lon"]), js[0].get("display_name", "")
     except Exception:
         pass
+    try:  # secours : Base Adresse Nationale (adresses et communes françaises)
+        r = httpx.get("https://api-adresse.data.gouv.fr/search/", params={"q": query, "limit": 1}, timeout=10)
+        f = (r.json().get("features") or [None])[0]
+        if f and (f.get("properties") or {}).get("score", 0) >= 0.4:
+            lng, lat = f["geometry"]["coordinates"][:2]
+            p = f["properties"]
+            return float(lat), float(lng), ", ".join(x for x in (p.get("label"), p.get("context")) if x)
+    except Exception:
+        pass
     return None
 
 
@@ -664,7 +673,8 @@ class McpPublisher:
             by_id = [x for x in secs if page_id and page_id in (as_int(x.get("section_id")), as_int(x.get("id")),
                                                                   as_int(x.get("page_id")))]
             by_name = [x for x in secs if norm(x.get("name") or x.get("title")) == norm(page_name)]
-            return (by_id or by_name or (secs if len(secs) == 1 else [None]))[0]
+            # jamais « la seule section existante » : ce serait celle d'une autre page (ex. un blog du modèle)
+            return (by_id or (by_name if not page_id or len(by_name) == 1 else []) or [None])[0]
 
         def ids_of(sec: dict) -> list[int]:
             ids = cat_ids(sec)
@@ -679,16 +689,10 @@ class McpPublisher:
             return [], sid
         ids = ids_of(sec) if sec else []
         if ids:
-            # catégorie par défaut d'une page neuve (« Catégorie principale ») : affichée telle quelle dans l'app,
-            # on lui donne le nom de la page
-            cats = [c for c in (sec.get("categories") or []) if isinstance(c, dict)]
-            for c in cats:
-                if re.fullmatch(r"cat[ée]gorie principale|main category|default", norm(c.get("title") or c.get("name") or "")):
-                    await self.call("myapp_change", {"target": {"scope": "category", "item": str(c.get("id") or c.get("category_id"))},
-                                                     "changes": [{"intent": "texts", "item": "name", "value": page_name}]},
-                                    f"catégorie {page_name} (renommée)", quiet_ok=True)
             return ids, sid
-        ok, added = await self.call("myapp_add", {"add": {"kind": "category", "in": page_name, "name": page_name}},
+        # « in » = l'id de la page : deux pages peuvent porter le même nom (ambiguous_target)
+        ok, added = await self.call("myapp_add", {"add": {"kind": "category", "in": str(page_id or page_name),
+                                                          "name": page_name}},
                                     f"catégorie {page_name}")
         cid = as_int(find_id(added, ("category_id", "id"))) if ok else None
         if ok and not cid:  # réponse en texte libre : « category 123 ... »
@@ -894,8 +898,13 @@ class McpPublisher:
                     args["event_url"] = it.link
             elif ctype == "map":
                 city = norm(self.plan.input.city or "")
-                if city and city not in norm(it.address or ""):
-                    g = geocode(f"{self.plan.app_name}, {self.plan.input.city}") or geocode(self.plan.input.city)
+                addr = it.address or (self.plan.evidence_summary or {}).get("contact", {}).get("address")
+                if (city and city not in norm(addr or "")) or it.lat is None or it.lng is None:
+                    # adresse absente ou d'une autre ville : on cherche l'établissement, puis l'adresse, puis la ville
+                    good_addr = addr if addr and (not city or city in norm(addr)) else None
+                    tries = [good_addr, f"{self.plan.app_name}, {self.plan.input.city}" if city else self.plan.app_name,
+                             addr, self.plan.input.city]
+                    g = next((r for q in tries if q and (r := geocode(q))), None)
                     if g:
                         it.lat, it.lng = g[0], g[1]
                         parts = [x.strip() for x in g[2].split(",")]
@@ -928,6 +937,11 @@ class McpPublisher:
             ok, found = await self.gb.call("content_get", {**self.app, "type": ctype, "search": [it.title[:80]],
                                                            "per_page": 5})
             same = [d for d in walk(found) if norm(d.get("title", "")) == norm(it.title[:250])] if ok else []
+            # un contenu du même titre rangé ailleurs (autre rubrique, ancien run) n'est pas réutilisé : on recrée
+            # dans la bonne catégorie, le nettoyage final retire l'ancien
+            if cats:
+                same = [d for d in same if {as_int(c.get("id")) for c in d.get("categories") or []
+                                            if isinstance(c, dict)} & set(cats)]
             if same:
                 cid = as_int(same[0].get("id") or same[0].get("content_id"))
                 if cid and args["status"] == "published" and str(same[0].get("status") or "published") != "published":
@@ -1006,6 +1020,12 @@ class McpPublisher:
                 if self.used_ids and str(pid) not in self.used_ids:  # doublon d'un run précédent
                     if p.get("published", True):
                         await self.set_visible({"scope": "page", "page": str(pid)}, f"doublon {p.get('name')}")
+                    continue
+                if ptype in ("articles", "events", "videos", "map", "photo_galleries") and str(pid) not in self.filled:
+                    # rubrique sans aucun contenu publié : masquée, et pas de bloc d'accueil vers une page vide
+                    if p.get("published", True):
+                        await self.set_visible({"scope": "page", "page": str(pid)}, f"page vide {p.get('name')}")
+                    self.used_ids.discard(str(pid))
                     continue
                 mine.append(p)
                 if p.get("published") is False or p.get("visible") is False:  # notre page doit être en ligne
