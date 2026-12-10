@@ -16,8 +16,11 @@ def gather(inp: BusinessInput, log=lambda *_: None) -> Evidence:
     # 1. recherche web (sert aussi à trouver le site s'il manque)
     log("Recherche web...")
     found = search.discover(inp.name, inp.city, log=log)
-    url = inp.url or next((s.url for s in found if s.url and s.kind == SourceKind.search
-                           and search.is_official(s.url, inp.name)), None)
+    official = [s.url for s in found if s.url and s.kind == SourceKind.search and search.is_official(s.url, inp.name)]
+    # réseau / chaîne : on préfère la page de la ville (…/salle-de-sport/corte) à la page région ou à l'accueil
+    city_toks = search._tokens(inp.city or "")
+    url = inp.url or next((u for u in official if city_toks and any(t in search._ascii(u) for t in city_toks)), None) \
+        or (official[0] if official else None)
     if not url and search.provider():  # le site officiel n'est pas dans les résultats : on essaie nom.fr / nom.com
         for guess in search.official_guesses(inp.name):
             html = website.fetch_html(guess)

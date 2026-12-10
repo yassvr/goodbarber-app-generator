@@ -5,6 +5,7 @@ Garde la démo fonctionnelle si le LLM est indisponible ou si les clés manquent
 from __future__ import annotations
 
 import re
+import unicodedata
 from urllib.parse import urlparse
 from typing import TYPE_CHECKING
 
@@ -60,12 +61,17 @@ AUDIENCES = {
 }
 
 
+def _ascii(s: str) -> str:
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+
+
 def name_tokens(name: str) -> list[str]:
-    return [t for t in re.findall(r"\w+", (name or "").lower()) if len(t) > 2]
+    return [t for t in re.findall(r"\w+", _ascii(name)) if len(t) > 2]
 
 
 def about_entity(text: str, name: str) -> bool:
-    t = (text or "").lower()
+    """Le texte parle de l'entité (sans tenir compte des accents : « Liberte » = « Liberté »)."""
+    t = _ascii(text)
     return any(tok in t for tok in name_tokens(name))
 
 

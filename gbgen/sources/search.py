@@ -95,6 +95,10 @@ def discover(name: str, city: str | None = None, log=lambda *_: None) -> list[So
     return out
 
 
+def _ascii(s: str) -> str:
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+
+
 def _tokens(name: str) -> list[str]:
     return [t for t in re.findall(r"\w+", unicodedata.normalize("NFKD", name.lower()).encode("ascii", "ignore").decode())
             if len(t) > 2]

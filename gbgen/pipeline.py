@@ -27,13 +27,23 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     log(f"▶ Run {rid}")
 
     # 1. Sources
-    if (c := cache.load(rid, "evidence")) is not None:
+    c = cache.load(rid, "evidence")
+    if c is not None and not [x for x in c.get("sources", []) if x.get("kind") != "user"]:
+        c = None  # ancien cache vide : on recollecte
+        cache.clear(rid)
+        cache.save(rid, "input", inp.model_dump())
+    if c is not None:
         ev = Evidence.model_validate(c)
         log("1/5 Sources (cache)")
     else:
         log("1/5 Collecte des sources")
         from .sources import gather
         ev = gather(inp, log=log)
+        if not [x for x in ev.sources if x.kind != SourceKind.user]:
+            # rien trouvé (réseau coupé, serveur en redémarrage...) : on ne met pas ce vide en cache
+            # et on n'envoie pas une app vide dans GoodBarber
+            log("❌ Aucune source trouvée : vérifiez le nom, ajoutez l'URL du site ou une référence, puis relancez.")
+            raise RuntimeError("Aucune source trouvée")
         cache.save(rid, "evidence", ev.model_dump())
     kinds = {}
     for s in ev.sources:
@@ -87,6 +97,10 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     (cache.run_dir(rid) / "preview.html").write_text(render_preview(plan), encoding="utf-8")
 
     # 5. GoodBarber
+    content = [x for x in plan.sections if x.type.value != "home" and x.items]
+    if publish and not content:
+        log("❌ Rien à publier : aucune rubrique n'a de contenu. L'app GoodBarber n'est pas modifiée.")
+        publish = False
     if publish:
         adapter = get_adapter()
         log(f"5/5 Création dans GoodBarber ({adapter.mode})")
