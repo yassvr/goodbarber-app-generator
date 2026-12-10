@@ -50,6 +50,12 @@ def clean_sections(sections, log=lambda *_: None):
         keep = []
         for it in s.items:
             r = item_reason(it)
+            if not r and getattr(s.type, "value", s.type) in ("article", "events"):
+                from .sources.search import DIRECTORY_HOSTS
+                u = f"{it.source_url or ''} {it.link or ''}".lower()
+                if any(h in u for h in DIRECTORY_HOSTS) or re.match(r"^(way|node|relation)\s+\d+", it.title or "", re.I):
+                    log(f"   · retiré de « {s.title} » (avis / carte, pas de la presse) : {it.title[:60]}")
+                    continue
             if r:
                 warnings.append(f"Contenu sensible écarté ({r}) : {it.title[:80]}")
                 log(f"   ⚠ écarté ({r}) : {it.title[:80]}")

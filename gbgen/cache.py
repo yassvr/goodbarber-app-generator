@@ -12,9 +12,14 @@ from typing import Any, Optional
 from .config import RUNS_DIR
 
 
-def make_run_id(name: str, url: Optional[str]) -> str:
+def make_run_id(name: str, url: Optional[str], app_type: Optional[str] = None,
+                references: Optional[list[str]] = None) -> str:
+    """Le type choisi et les liens saisis font partie de la clé : les changer donne un nouveau cache."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "app"
-    h = hashlib.sha1(f"{name}|{url or ''}".encode()).hexdigest()[:6]
+    key = f"{name}|{url or ''}"
+    if app_type or references:
+        key += f"|{app_type or ''}|{'|'.join(sorted(references or []))}"
+    h = hashlib.sha1(key.encode()).hexdigest()[:6]
     return f"{slug}-{h}"
 
 

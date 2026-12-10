@@ -15,7 +15,11 @@ from .. import config
 from ..models import Source, SourceKind
 
 DIRECTORY_HOSTS = ["pagesjaunes", "tripadvisor", "google.com/maps", "yelp", "thefork", "lafourchette",
-                   "booking.com", "societe.com", "pappers", "annuaire", "petitfute", "routard"]
+                   "booking.com", "societe.com", "pappers", "annuaire", "petitfute", "routard",
+                   # avis agrégés, cartes et fiches d'annuaire : jamais de la presse
+                   "lib.reviews", "trustpilot", "avis-verifies", "openstreetmap", "osm.org", "mappy", "waze", "foursquare",
+                   "justacote", "cylex", "hoodspot", "infobel", "118712", "kompass", "starofservice", "mapcarta",
+                   "wikimapia", "yably", "horaires.lefigaro", "fitadvisor", "gymlib", "pagesjaunes", "sortlist", "local.fr"]
 PRESS_HOSTS = ["corsematin", "corse-matin", "ouest-france", "lemonde", "lefigaro", "francebleu", "france3",
                "leparisien", "20minutes", "actu.fr", "ladepeche", "midilibre", "nicematin", "varmatin"]
 SOCIAL = ["facebook.com", "instagram.com", "linkedin.com", "youtube.com", "tiktok.com", "x.com", "twitter.com"]

@@ -32,7 +32,8 @@ Front (Next.js, dossier `web/`), deux fenêtres PowerShell :
 
 ```powershell
 # fenêtre 1 (venv activé, à la racine du repo)
-uvicorn api:app --port 8000
+# --reload surveille le code Python seulement : web/ et runs/ ne déclenchent pas de redémarrage pendant un run
+uvicorn api:app --port 8000 --reload --reload-exclude web --reload-exclude runs
 # fenêtre 2
 cd web
 npm install

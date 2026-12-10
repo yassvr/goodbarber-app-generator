@@ -51,3 +51,13 @@ export async function getGbPreview(runId: string): Promise<GbPreview> {
 }
 
 export const gbPreviewQr = (runId: string) => `${API_URL}/runs/${runId}/gbpreview-qr.svg`;
+
+/** Type d'app deviné côté serveur (mots-clés + recherche web rapide). */
+export async function guessTypeRemote(q: string): Promise<string> {
+  try {
+    const r = await fetch(`${API_URL}/guess?q=${encodeURIComponent(q)}`);
+    return r.ok ? (await r.json()).type ?? "auto" : "auto";
+  } catch {
+    return "auto";
+  }
+}

@@ -5,8 +5,13 @@ sinon Gemini (sortie JSON) si GOOGLE_API_KEY est défini. LLM_PROVIDER force le 
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
+import re
+import time
+from datetime import datetime
+from pathlib import Path
 from typing import Type, TypeVar
 
 from pydantic import BaseModel
@@ -14,6 +19,55 @@ from pydantic import BaseModel
 from .. import config
 
 T = TypeVar("T", bound=BaseModel)
+
+# fichier où consigner les erreurs complètes de l'IA (runs/<id>/llm_errors.log), fixé par le pipeline
+ERROR_LOG: contextvars.ContextVar[Path | None] = contextvars.ContextVar("llm_error_log", default=None)
+
+
+def log_error(where: str, detail: str) -> None:
+    p = ERROR_LOG.get()
+    if p is None:
+        return
+    try:
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"--- {datetime.now().isoformat(timespec='seconds')} {where}\n{detail}\n\n")
+    except OSError:
+        pass
+
+
+def _parse_lenient(model: Type[T], text: str) -> T:
+    """Valide la réponse ; sinon tente une lecture tolérante (blocs ```json, éléments de liste invalides écartés)."""
+    try:
+        return model.model_validate_json(text)
+    except Exception as first:  # noqa: BLE001
+        m = re.search(r"\{.*\}", text, re.S)
+        if not m:
+            raise first
+        obj = json.loads(m.group(0))
+        try:
+            return model.model_validate(obj)
+        except Exception:  # noqa: BLE001
+            pass
+        # listes d'objets : on garde les éléments valides (ex. une section mal formée parmi 7)
+        for name, field in model.model_fields.items():
+            item_t = getattr(field.annotation, "__args__", [None])[0]
+            if isinstance(obj.get(name), list) and isinstance(item_t, type) and issubclass(item_t, BaseModel):
+                kept = []
+                for it in obj[name]:
+                    if isinstance(it, dict) and "type" in it and "type" in item_t.model_fields:
+                        ann = item_t.model_fields["type"].annotation
+                        vals = {e.value for e in ann} if isinstance(ann, type) and hasattr(ann, "__members__") else None
+                        if vals and it["type"] not in vals:
+                            it["type"] = "custom_page"  # type inconnu -> simple page
+                    if isinstance(it, dict) and isinstance(it.get("items"), list):
+                        it["items"] = [x for x in it["items"] if isinstance(x, dict) and x.get("title")]
+                    try:
+                        kept.append(item_t.model_validate(it))
+                    except Exception:  # noqa: BLE001
+                        continue
+                if kept:
+                    obj[name] = kept
+        return model.model_validate(obj)
 
 
 def provider() -> str | None:
@@ -68,29 +122,59 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
     import httpx
 
     schema = _gemini_schema(_inline_refs(model.model_json_schema()))
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.GEMINI_MODEL}:generateContent"
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema,
                              "maxOutputTokens": max_tokens, "temperature": 0.4},
     }
-    last = None
-    for attempt in range(2):  # une nouvelle tentative si le JSON est invalide
-        r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GOOGLE_API_KEY}, timeout=180)
-        if r.status_code == 400 and "responseSchema" in body["generationConfig"]:
-            # schéma refusé : on garde le mode JSON et on décrit le schéma dans la consigne
-            body["generationConfig"].pop("responseSchema")
-            body["contents"][0]["parts"][0]["text"] = prompt + "\n\nRéponds en JSON valide conforme à ce schéma :\n" + json.dumps(schema, ensure_ascii=False)
-            r = httpx.post(url, json=body, headers={"x-goog-api-key": config.GOOGLE_API_KEY}, timeout=180)
-        r.raise_for_status()
-        data = r.json()
-        try:
-            text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
-            return model.model_validate_json(text)
-        except Exception as e:  # noqa: BLE001
-            last = e
-    raise RuntimeError(f"Gemini : réponse JSON invalide ({last})")
+    headers = {"x-goog-api-key": config.GOOGLE_API_KEY}
+    models = [config.GEMINI_MODEL] + [m for m in [config.GEMINI_FALLBACK_MODEL] if m and m != config.GEMINI_MODEL]
+
+    def post(mdl: str):
+        """Appel avec nouvelles tentatives sur surcharge (429/5xx) : 2 s, 5 s, 10 s."""
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
+        for wait in (2, 5, 10, None):
+            try:
+                r = httpx.post(url, json=body, headers=headers, timeout=180)
+            except httpx.TransportError as e:
+                if wait is None:
+                    raise
+                log_error(f"gemini {mdl} réseau", repr(e))
+                time.sleep(wait)
+                continue
+            if r.status_code == 400 and "responseSchema" in body["generationConfig"]:
+                # schéma refusé : on garde le mode JSON et on décrit le schéma dans la consigne
+                log_error(f"gemini {mdl} schéma refusé", r.text[:2000])
+                body["generationConfig"].pop("responseSchema")
+                body["contents"][0]["parts"][0]["text"] = prompt + "\n\nRéponds en JSON valide conforme à ce schéma :\n" + json.dumps(schema, ensure_ascii=False)
+                continue
+            if r.status_code in (429, 500, 502, 503, 504) and wait is not None:
+                log_error(f"gemini {mdl} HTTP {r.status_code}", r.text[:1000])
+                time.sleep(wait)
+                continue
+            return r
+        return r
+
+    last: Exception | None = None
+    for mdl in models:  # modèle principal, puis modèle de secours
+        for _ in range(2):  # une nouvelle tentative si le JSON est invalide
+            try:
+                r = post(mdl)
+                r.raise_for_status()
+            except Exception as e:  # noqa: BLE001
+                last = e
+                log_error(f"gemini {mdl} échec", repr(e))
+                break  # on passe au modèle de secours
+            text = ""
+            try:
+                data = r.json()
+                text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+                return _parse_lenient(model, text)
+            except Exception as e:  # noqa: BLE001
+                last = e
+                log_error(f"gemini {mdl} {model.__name__} invalide", f"{e}\n--- réponse ---\n{text[:20000] or r.text[:5000]}")
+    raise RuntimeError(f"Gemini : réponse JSON invalide ou service indisponible ({str(last)[:200]})")
 
 
 def structured(model: Type[T], system: str, prompt: str, max_tokens: int = 8000, tool_name: str = "submit") -> T:

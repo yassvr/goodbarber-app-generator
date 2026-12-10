@@ -36,7 +36,7 @@ class RunRequest(BusinessInput):
 
 @app.post("/runs")
 def start_run(req: RunRequest):
-    rid = cache.make_run_id(req.name, req.url)
+    rid = cache.make_run_id(req.name, req.url, req.app_type, req.references)
     if rid in DONE and DONE[rid] is None:
         return {"run_id": rid, "status": "already running"}
     LOGS[rid], DONE[rid] = [], None
@@ -52,6 +52,31 @@ def start_run(req: RunRequest):
 
     threading.Thread(target=work, daemon=True).start()
     return {"run_id": rid, "status": "started"}
+
+
+GUESSES: dict[str, dict] = {}
+# catégorie du pipeline -> type proposé dans l'interface
+TYPE_OF_CATEGORY = {"culture": "event", "cafe": "restaurant", "media": "auto", "default": "auto"}
+
+
+@app.get("/guess")
+def guess(q: str):
+    """Devine le type d'app pendant la saisie : mots-clés du nom + extraits d'une recherche web rapide."""
+    key = q.strip().lower()
+    if len(key) < 3:
+        return {"type": "auto"}
+    if key in GUESSES:
+        return GUESSES[key]
+    from gbgen.ai.fallback import KEYWORDS
+    from gbgen.sources import search
+    hits = search.search(f'"{q.strip()}"', n=6) if search.provider() else []
+    text = (q + " " + " ".join(h["title"] + " " + h["snippet"] for h in hits)).lower()
+    scores = {k: sum(text.count(w) for w in ws if not w.isdigit()) for k, ws in KEYWORDS.items()}
+    best = max(scores, key=scores.get)
+    cat = best if scores[best] > 0 else "default"
+    res = {"type": TYPE_OF_CATEGORY.get(cat, cat), "category": cat, "hint": hits[0]["title"] if hits else ""}
+    GUESSES[key] = res
+    return res
 
 
 @app.get("/runs/{rid}/events")

@@ -220,7 +220,28 @@ def core_sections(inp: BusinessInput, ev: Evidence, cat: str, pages: list | None
         elif sid == "hours" and ev.contact.get("hours"):
             out.append(Section(id=sid, title=title, type=SectionType.custom_page, icon=icon,
                                items=[ContentItem(title=title, body=ev.contact["hours"], source_url=inp.url)], why=why))
+        elif (found := _passages(pages, pattern, 1 if sid in ("trial", "booking", "join", "tickets") else 2)):
+            # pas de page dédiée : les phrases du site qui en parlent (ex. « séance d'essai offerte »)
+            body, src = found
+            out.append(Section(id=sid, title=title, type=SectionType(typ), icon=icon,
+                               items=[ContentItem(title=title, body=body, source_url=src)], why=why))
     return out
+
+
+def _passages(pages: list, pattern: str, need: int = 2) -> tuple[str, str] | None:
+    """Phrases des pages qui contiennent le motif (au moins `need`), et la page d'où vient la première."""
+    rx = re.compile(pattern, re.I)
+    hits, src, seen = [], None, set()
+    for p in pages:
+        for sent in re.split(r"(?<=[.!?])\s+|\n+", p.text or ""):
+            sent = sent.strip(" -•*#")
+            if 30 < len(sent) < 280 and rx.search(_ascii(sent)) and sent.lower() not in seen:
+                seen.add(sent.lower())
+                hits.append(sent)
+                src = src or p.url
+        if len(hits) >= 8:
+            break
+    return ("\n\n".join(clean_md(h) for h in hits[:8]), src) if len(hits) >= need else None
 
 
 def ensure_core_sections(inp: BusinessInput, ev: Evidence, cat: str, out: list[Section], log=lambda *_: None) -> list[Section]:
@@ -316,12 +337,13 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
         out.append(Section(id="press", title="Actualités" if cat in ("person", "brand", "media") else "On parle de nous",
                            type=SectionType.article, icon="megaphone", items=news[:8], why="Suivre l'actualité"))
     if len(imgs) >= 2:
-        items, seen_t = [], {}
-        for a in imgs[:12]:
-            t = a.alt if a.alt and not a.alt.startswith("og:") else ""
-            t = t or next((s.title for s in web if s.url == a.source_url and s.title), "") or name
-            seen_t[t] = seen_t.get(t, 0) + 1
-            items.append(ContentItem(title=t if seen_t[t] == 1 else f"{t} ({seen_t[t]})", image_url=a.url, source_url=a.source_url))
+        items, used_t = [], set()
+        for i, a in enumerate(imgs[:12], 1):
+            alt = (a.alt or "").strip()
+            good = alt and not alt.startswith("og:") and len(alt) > 3 and _ascii(alt) != _ascii(name) and _ascii(alt) not in used_t
+            t = alt[:80] if good else f"Photo {i}"
+            used_t.add(_ascii(t))
+            items.append(ContentItem(title=t, image_url=a.url, source_url=a.source_url))
         out.append(Section(id="gallery", title="Galerie", type=SectionType.gallery, icon="image",
                            items=items, why="Montrer le lieu et les produits"))
     # vidéos : le nom complet doit figurer dans le titre (pas un homonyme)

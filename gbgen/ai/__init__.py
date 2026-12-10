@@ -98,7 +98,8 @@ def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None) -> Analysis:
     try:
         an = llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
     except Exception as e:  # noqa: BLE001 - clé invalide, quota, réseau : on continue sans IA
-        log(f"  ⚠ IA indisponible ({str(e)[:120]}) : analyse heuristique")
+        llm.log_error("analyse", repr(e))
+        log(f"  ⚠ IA indisponible ({str(e)[:120]}) : analyse heuristique (détails : llm_errors.log)")
         return force_type(inp, fallback.analyze(inp, ev), log)
     return force_type(inp, an, log)
 
@@ -142,7 +143,8 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
     try:
         out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
     except Exception as e:  # noqa: BLE001
-        log(f"  ⚠ IA indisponible ({str(e)[:120]}) : sections heuristiques")
+        llm.log_error("sections", repr(e))
+        log(f"  ⚠ IA indisponible ({str(e)[:120]}) : sections heuristiques (détails : llm_errors.log)")
         return fallback.sections(inp, ev, analysis)
     # les réseaux sociaux trouvés ont toujours leur rubrique
     if ev.socials and not any(s.type == SectionType.social for s in out):

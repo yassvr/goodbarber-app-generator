@@ -20,7 +20,9 @@ Log = Callable[[str], None]
 
 def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool = True,
         run_id: Optional[str] = None) -> AppPlan:
-    rid = run_id or cache.make_run_id(inp.name, inp.url)
+    rid = run_id or cache.make_run_id(inp.name, inp.url, inp.app_type, inp.references)
+    from .ai import llm
+    llm.ERROR_LOG.set(cache.run_dir(rid) / "llm_errors.log")  # erreurs complètes de l'IA pour ce run
     prev = cache.load(rid, "input") or {}
     if fresh or sorted(prev.get("references") or []) != sorted(inp.references):
         cache.clear(rid)  # nouveaux liens saisis : on recollecte

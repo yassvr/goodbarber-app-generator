@@ -129,7 +129,7 @@ const HINTS: [string, RegExp][] = [
   ["municipality", /mairie|commune|ville[- ]de|collectivit|communaut[ée] de communes|cdc|agglo/i],
   ["event", /festival|fest\b|nuits?\b|on the rocks|salon\b|foire|rencontres|concert/i],
   ["association", /\basso|association|helloasso|amicale|comit[ée]|f[ée]d[ée]ration/i],
-  ["sport", /fitness|gym|salle de sport|crossfit|sport|club|yoga|pilates|muscu|basic.?fit|keep.?cool/i],
+  ["sport", /fitness|gym|salle de sport|crossfit|sport|club|yoga|pilates|muscu|basic.?fit|keep.?cool|vita ?libert|orange bleue|neoness|magic ?form|appart fitness|on ?air|wellness|boxe|dojo|aqua|piscine|danse/i],
   ["hotel", /h[oô]tel|camping|g[iî]te|r[ée]sidence|chambres? d'h[oô]tes|airbnb|booking\.com/i],
   ["restaurant", /restau|pizz|brasserie|bistro|caf[ée]|\bbar\b|trattoria|snack|boulangerie|p[aâ]tisserie|tripadvisor/i],
   ["tourism", /croisi|excursion|kayak|plong[ée]e|randonn|tour\b|visite|location de bateau|getyourguide/i],

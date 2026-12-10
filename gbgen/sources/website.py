@@ -212,6 +212,10 @@ def _from_jsonld(items, ev: Evidence):
             ev.contact["hours"] = ", ".join(oh) if isinstance(oh, list) else str(oh)
 
 
+PRIORITY_RE = re.compile(r"tarif|abonnement|prix|formule|planning|cours|coach|equipe|essai|decouverte|horaire|carte|menu|"
+                         r"reserv|chambre|programme|billet|adhe|benevol|soin|produit|collection|concert|agenda", re.I)
+
+
 def crawl(url: str, ev: Evidence, max_pages: int = config.MAX_PAGES, log=lambda *_: None) -> Evidence:
     if not url.startswith("http"):
         url = "https://" + url
@@ -235,8 +239,9 @@ def crawl(url: str, ev: Evidence, max_pages: int = config.MAX_PAGES, log=lambda 
             for l in links:
                 if l not in seen and l not in queue:
                     queue.append(l)
-            if len(branch) > 1:
-                queue.sort(key=lambda l: not urlparse(l).path.startswith(branch))
+            # pages métier d'abord (tarifs, planning, coachs, carte...) : ce sont elles qui font les rubriques
+            queue.sort(key=lambda l: (len(branch) > 1 and not urlparse(l).path.startswith(branch),
+                                      not PRIORITY_RE.search(urlparse(l).path)))
     # dédoublonne les images
     uniq, seen_img = [], set()
     for a in ev.images:

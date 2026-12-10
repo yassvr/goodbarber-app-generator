@@ -1,60 +1,163 @@
 @import "tailwindcss";
 
-/* Palette « Méditerranée » : nuit marine, sable, maquis, cédrat */
-@theme {
-  --color-ink: #0b1d22;
-  --color-sea: #0f3b44;
-  --color-sand: #f3eee4;
-  --color-maquis: #2f6b4f;
-  --color-cedrat: #f2b635;
+/* Couleurs sémantiques : chaque thème (data-theme sur <html>) donne ses valeurs */
+@theme inline {
+  --color-page: var(--t-page);
+  --color-fg: var(--t-fg);
+  --color-card: var(--t-card);
+  --color-hero: var(--t-hero);
+  --color-on-hero: var(--t-on-hero);
+  --color-accent: var(--t-accent);
+  --color-on-accent: var(--t-on-accent);
+  --color-brand: var(--t-brand);
+  --color-disk: var(--t-disk);
+}
+
+/* 1. Corse maquis : nuit marine, sable, maquis, cédrat */
+:root,
+[data-theme="maquis"] {
+  --t-page: #f3eee4;
+  --t-fg: #10262b;
+  --t-card: #ffffff;
+  --t-hero: #0b1d22;
+  --t-on-hero: #ffffff;
+  --t-accent: #f2b635;
+  --t-on-accent: #0b1d22;
+  --t-brand: #2f6b4f;
+  --t-disk: #0f3b44;
+  --t-display: var(--f-bricolage);
+  --t-body: var(--f-dmsans);
+  --t-display-weight: 800;
+  --r-xl: 1.5rem;
+  --t-motif:
+    radial-gradient(circle at 85% 20%, rgba(242, 182, 53, 0.16), transparent 40%),
+    radial-gradient(circle at 10% 90%, rgba(47, 107, 79, 0.45), transparent 45%),
+    repeating-radial-gradient(circle at 78% 30%, transparent 0 22px, rgba(255, 255, 255, 0.045) 22px 23px);
+}
+
+/* 2. Éditorial : blanc, encre noire, un seul accent vermillon */
+[data-theme="editorial"] {
+  --t-page: #ffffff;
+  --t-fg: #111111;
+  --t-card: #ffffff;
+  --t-hero: #f6f5f1;
+  --t-on-hero: #111111;
+  --t-accent: #ff4a1c;
+  --t-on-accent: #ffffff;
+  --t-brand: #111111;
+  --t-disk: #e9e7e0;
+  --t-display: var(--f-instrument);
+  --t-body: var(--f-inter);
+  --t-display-weight: 400;
+  --r-xl: 0.375rem;
+  --t-motif:
+    linear-gradient(rgba(0, 0, 0, 0.05) 1px, transparent 1px) 0 0 / 100% 48px,
+    linear-gradient(90deg, rgba(0, 0, 0, 0.05) 1px, transparent 1px) 0 0 / 48px 100%;
+}
+[data-theme="editorial"] .card-line,
+[data-theme="editorial"] main > form {
+  box-shadow: inset 0 0 0 1px #111;
+}
+
+/* 3. Agent néon : nuit, grille de points, vert néon et violet */
+[data-theme="neon"] {
+  --t-page: #07070c;
+  --t-fg: #e7e7f2;
+  --t-card: #11111d;
+  --t-hero: #0c0c16;
+  --t-on-hero: #e7e7f2;
+  --t-accent: #39ff88;
+  --t-on-accent: #04140a;
+  --t-brand: #8b6cff;
+  --t-disk: #141432;
+  --t-display: var(--f-unbounded);
+  --t-body: var(--f-space);
+  --t-display-weight: 700;
+  --r-xl: 1rem;
+  --t-motif:
+    radial-gradient(circle at 80% 10%, rgba(139, 108, 255, 0.35), transparent 40%),
+    radial-gradient(circle at 15% 100%, rgba(57, 255, 136, 0.18), transparent 40%),
+    radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px) 0 0 / 18px 18px;
+  /* palette grise inversée pour les textes secondaires sur fond sombre */
+  --color-slate-100: #1c1c2b;
+  --color-slate-200: #262638;
+  --color-slate-300: #3a3a52;
+  --color-slate-400: #7a7a96;
+  --color-slate-500: #9a9ab4;
+  --color-slate-600: #b4b4cc;
+  --color-slate-700: #cfcfe2;
+}
+[data-theme="neon"] main > form {
+  box-shadow: 0 0 0 1px rgba(57, 255, 136, 0.25), 0 0 60px -20px rgba(57, 255, 136, 0.35);
+}
+
+/* 4. Méditerranée : terre cuite, mer profonde, papier chaud */
+[data-theme="terracotta"] {
+  --t-page: #f7ecdc;
+  --t-fg: #3a2016;
+  --t-card: #fffaf2;
+  --t-hero: #b9532f;
+  --t-on-hero: #fff6ea;
+  --t-accent: #ffcf6e;
+  --t-on-accent: #3a2016;
+  --t-brand: #0d5c75;
+  --t-disk: #8f3c20;
+  --t-display: var(--f-fraunces);
+  --t-body: var(--f-karla);
+  --t-display-weight: 700;
+  --r-xl: 2rem;
+  --t-motif:
+    radial-gradient(circle at 82% 18%, rgba(255, 214, 140, 0.55), transparent 22%),
+    repeating-linear-gradient(170deg, transparent 0 26px, rgba(255, 255, 255, 0.07) 26px 28px),
+    linear-gradient(160deg, #c9603a, #8f3c20);
 }
 
 body {
-  font-family: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--t-body), ui-sans-serif, system-ui, sans-serif;
+  transition: background-color 0.3s, color 0.3s;
 }
 
 .font-display {
-  font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--t-display), ui-sans-serif, system-ui, sans-serif;
+}
+h1.font-display {
+  font-weight: var(--t-display-weight) !important;
 }
 
 .input {
   width: 100%;
   border-radius: 0.75rem;
-  border: 1px solid #d8d0c2;
+  border: 1px solid color-mix(in srgb, var(--t-fg) 18%, transparent);
   padding: 0.55rem 0.8rem;
   font-size: 0.875rem;
-  background: white;
+  background: var(--t-card);
 }
 .input:focus {
-  outline: 2px solid #2f6b4f;
+  outline: 2px solid var(--t-brand);
   border-color: transparent;
 }
 
-/* champs sur fond sombre */
+/* champs posés sur le bandeau */
 .input-dark {
   width: 100%;
   border-radius: 0.75rem;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid color-mix(in srgb, var(--t-on-hero) 16%, transparent);
   padding: 0.55rem 0.8rem;
   font-size: 0.875rem;
-  background: rgba(255, 255, 255, 0.06);
-  color: white;
+  background: color-mix(in srgb, var(--t-on-hero) 6%, transparent);
+  color: var(--t-on-hero);
 }
 .input-dark::placeholder {
-  color: rgba(255, 255, 255, 0.35);
+  color: color-mix(in srgb, var(--t-on-hero) 38%, transparent);
 }
 .input-dark:focus {
-  outline: 2px solid #f2b635;
+  outline: 2px solid var(--t-accent);
   border-color: transparent;
 }
 
-/* fond du bandeau : courbes de niveau façon carte topographique */
+/* fond du bandeau : motif propre au thème */
 .topo {
-  background-color: #0b1d22;
-  background-image:
-    radial-gradient(circle at 85% 20%, rgba(242, 182, 53, 0.16), transparent 40%),
-    radial-gradient(circle at 10% 90%, rgba(47, 107, 79, 0.45), transparent 45%),
-    repeating-radial-gradient(circle at 78% 30%, transparent 0 22px, rgba(255, 255, 255, 0.045) 22px 23px);
+  background: var(--t-motif), var(--t-hero);
 }
 
 /* balayage du radar */
@@ -64,7 +167,7 @@ body {
   }
 }
 .radar-sweep {
-  background: conic-gradient(from 0deg, rgba(242, 182, 53, 0.35), transparent 25%);
+  background: conic-gradient(from 0deg, color-mix(in srgb, var(--t-accent) 40%, transparent), transparent 25%);
   animation: sweep 3s linear infinite;
 }
 @keyframes ping-in {
