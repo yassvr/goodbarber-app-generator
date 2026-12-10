@@ -65,13 +65,13 @@ ENTITY = [
 ]
 # Bouton du bandeau d'accueil selon l'entité : (libellé, cible préférée parmi phone / url / social / map / contact)
 CTA = {
-    "person": ("Me suivre", ("social", "url", "contact")),
+    "person": ("Me suivre", ("social", "events", "url", "contact")),
     "municipality": ("Contacter la mairie", ("phone", "contact", "url")),
     "association": ("Nous rejoindre", ("url", "contact", "phone")),
     "brand": ("Découvrir", ("url", "social", "contact")),
     "hospitality": ("Réserver", ("phone", "url", "map")),
     "shop": ("Nous rendre visite", ("map", "phone", "url")),
-    "culture": ("Programme", ("url", "contact", "phone")),
+    "culture": ("Programme", ("events", "url", "contact", "phone")),
     "tourism": ("Réserver", ("url", "phone", "contact")),
     "default": ("Nous contacter", ("phone", "contact", "url")),
 }
@@ -745,12 +745,28 @@ class McpPublisher:
                     out.append(u)
         return (out * n)[:n] if out else []
 
-    async def options(self, target: dict) -> list[dict]:
+    async def options(self, target: dict, intents: tuple[str, ...] = ()) -> list[dict]:
+        """Réglages modifiables d'une cible. Quand la réponse est résumée (summarized), GoodBarber demande
+        de relire intent par intent : on relit chaque intent utile et on fusionne."""
+        def extract(data):
+            opts = [d for d in walk(data) if isinstance(d.get("intent"), str) and d.get("current", "__") != "__"]
+            return opts or [d for d in walk(data) if isinstance(d.get("intent"), str) and (d.get("item") or d.get("label"))]
+
         ok, data = await self.gb.call("myapp_get_app", {**self.app, "target": target})
         if not ok:
             return []
-        opts = [d for d in walk(data) if d.get("intent") and d.get("current", "__") != "__"]
-        return opts or [d for d in walk(data) if d.get("intent") and (d.get("item") or d.get("label"))]
+        summarized = isinstance(data, dict) and (data.get("summarized") or isinstance(data.get("intents"), list))
+        if not summarized:
+            return extract(data)
+        avail = [i for i in (data.get("intents") or []) if isinstance(i, str)]
+        out = []
+        for intent in (intents or tuple(avail)):
+            if avail and intent not in avail:
+                continue
+            ok, d2 = await self.gb.call("myapp_get_app", {**self.app, "target": target, "intent": intent})
+            if ok:
+                out += [o if o.get("intent") else {**o, "intent": intent} for o in extract(d2)]
+        return out
 
     async def apply_options(self, target: dict, opts: list[dict], pick, label: str) -> int:
         """pick(option) -> valeur ou None ; envoie chaque changement seul (un refus n'en bloque pas d'autres)."""
@@ -779,6 +795,7 @@ class McpPublisher:
         pages = {str(p.get("id")): p for p in pages_of(data)}
         map_page = next((pid for pid, p in pages.items() if p.get("type") == "map" and pid in self.used_ids), None)
         contact_page = next((pid for pid, p in pages.items() if p.get("type") == "contact" and pid in self.used_ids), None)
+        events_page = next((pid for pid, p in pages.items() if p.get("type") == "events" and pid in self.used_ids), None)
         ev = self.plan.evidence_summary or {}
         phone = (ev.get("contact") or {}).get("phone")
         social = next(iter((ev.get("socials") or {}).values()), None)
@@ -788,11 +805,18 @@ class McpPublisher:
                    "url": {"url": self.plan.input.url} if self.plan.input.url else None,
                    "social": {"url": social} if social else None,
                    "map": {"page": map_page} if map_page else None,
-                   "contact": {"page": contact_page} if contact_page else None}
+                   "contact": {"page": contact_page} if contact_page else None,
+                   "events": {"page": events_page} if events_page else None}
         cta_link = next((targets[k] for k in prefs if targets.get(k)), None) or next(
             (v for v in targets.values() if v), None)
         if cta_link and "phone" in cta_link and kind not in ("hospitality", "municipality"):
             cta_label = "Appeler"
+        elif cta_link and "page" in cta_link and cta_link["page"] == contact_page and kind == "person":
+            cta_label = "Me contacter"
+        elif cta_link and "page" in cta_link and cta_link["page"] == events_page:
+            cta_label = "Voir les dates" if kind == "person" else cta_label
+        elif not cta_link:
+            cta_label = "Découvrir"
         self.step("type d'entité", True, f"{kind} -> bouton « {cta_label} »")
         tagline = clean_text(self.plan.tagline or "")
         if not tagline or len(tagline) > 60:
@@ -803,7 +827,7 @@ class McpPublisher:
         if hero:
             tgt = {"scope": "home_block", "item": str(hero["id"])}
             await self.set_visible_on(tgt, "héros")
-            opts = await self.options(tgt)
+            opts = await self.options(tgt, ("texts", "images", "link"))
             elems = sorted({o.get("element") for o in opts if o.get("element")} - {None})
             imgs = self.hero_images(max(1, len(elems)))
             el_index = {e: k for k, e in enumerate(elems)}
@@ -837,7 +861,7 @@ class McpPublisher:
         # 3. lisibilité : texte clair sur les blocs à fond foncé (mentions légales)
         for b in legal:
             tgt = {"scope": "home_block", "item": str(b["id"])}
-            opts = [o for o in await self.options(tgt) if o.get("intent") == "colors"]
+            opts = [o for o in await self.options(tgt, ("colors",)) if o.get("intent") == "colors"]
             bg = next((o.get("current") for o in opts if "background" in norm(f"{o.get('item')} {o.get('label')}")
                        and isinstance(o.get("current"), str) and o["current"].startswith("#")), None)
             if bg:
