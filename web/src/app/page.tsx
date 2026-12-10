@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { answerQuestion, feedUrl, gbPreviewQr, getGbPreview, getPlan, getSetup, previewUrl, startRun, streamRun } from "@/lib/api";
+import { answerQuestion, feedUrl, gbPreviewQr, getGbPreview, getJudgeReport, getJudges, getPlan, getSetup, previewUrl, runJudges, startRun, streamRun } from "@/lib/api";
 import type { GbPreview } from "@/lib/api";
-import type { AppPlan } from "@/lib/types";
+import type { AppPlan, JudgePanelInfo, JudgeReport, JudgeVerdict } from "@/lib/types";
 
-const STEPS = ["Sources", "Analyse", "Identité", "Sections", "GoodBarber"];
+const STEPS = ["Sources", "Analyse", "Identité", "Sections", "Juges IA", "GoodBarber"];
 
 function stepIndex(lines: string[]): number {
   let idx = -1;
   for (const l of lines) {
-    const m = l.match(/^(\d)\/5/);
+    const m = l.match(/^(\d)\/6/);
     if (m) idx = Number(m[1]) - 1;
     if (l.startsWith("✔")) idx = STEPS.length;
   }
@@ -64,9 +64,30 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [plan, setPlan] = useState<AppPlan | null>(null);
   const [setup, setSetup] = useState("");
-  const [tab, setTab] = useState<"overview" | "sections" | "goodbarber" | "logs">("overview");
+  const [tab, setTab] = useState<"overview" | "sections" | "judges" | "goodbarber" | "logs">("overview");
   const [gb, setGb] = useState<GbPreview | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
+  // LLM-as-a-judge : panel de juges IA gratuits qui notent l'app générée
+  const [judge, setJudge] = useState<JudgeReport | null>(null);
+  const [judging, setJudging] = useState(false);
+  const [judgeError, setJudgeError] = useState<string | null>(null);
+  const [panelInfo, setPanelInfo] = useState<JudgePanelInfo | null>(null);
+
+  useEffect(() => {
+    getJudges().then(setPanelInfo).catch(() => setPanelInfo(null));
+  }, []);
+
+  async function evaluate(id: string, fresh = false) {
+    setJudging(true);
+    setJudgeError(null);
+    try {
+      setJudge(await runJudges(id, fresh));
+    } catch (err) {
+      setJudgeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setJudging(false);
+    }
+  }
 
   // le client donne seulement un nom (et une description) : l'agent trouve tout le reste, type compris
   const name = q;
@@ -79,6 +100,8 @@ export default function Home() {
     setError(null);
     setPlan(null);
     setGb(null);
+    setJudge(null);
+    setJudgeError(null);
     try {
       const id = await startRun({
         name: name.trim(),
@@ -96,6 +119,8 @@ export default function Home() {
       setGb(g);
       if (g.url) openGbPreview(g.url);
       setTab("overview");
+      // rapport des juges IA, produit par le pipeline avant la publication
+      setJudge(await getJudgeReport(id));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -160,7 +185,7 @@ export default function Home() {
         <section className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
           <Radar name={name} items={glimpses(lines)} running={running} />
           <div className="space-y-4 rounded-[var(--r-xl)] bg-card p-6 shadow-sm">
-            <ol className="grid grid-cols-5 gap-2">
+            <ol className="grid grid-cols-6 gap-2">
               {STEPS.map((s, i) => (
                 <li key={s} className="text-center">
                   <div className={`h-1.5 rounded-full ${i < current ? "bg-brand" : i === current ? "animate-pulse bg-accent" : "bg-slate-200"}`} />
@@ -180,15 +205,19 @@ export default function Home() {
         <section className="mt-6 grid gap-6 xl:grid-cols-[1fr_420px]">
           <div className="space-y-4">
             <nav className="flex gap-2">
-              {(["overview", "sections", "goodbarber", "logs"] as const).map((t) => (
+              {(["overview", "sections", "judges", "goodbarber", "logs"] as const).map((t) => (
                 <button key={t} onClick={() => setTab(t)}
                   className={`rounded-full px-4 py-1.5 text-sm font-medium ${tab === t ? "bg-hero text-on-hero" : "bg-card text-slate-600"}`}>
-                  {{ overview: "Analyse", sections: "Rubriques", goodbarber: "GoodBarber", logs: "Sources" }[t]}
+                  {{ overview: "Analyse", sections: "Rubriques", judges: judging ? "Juges IA…" : judge?.aggregate.overall != null ? `Juges IA · ${judge.aggregate.overall}/10` : "Juges IA", goodbarber: "GoodBarber", logs: "Sources" }[t]}
                 </button>
               ))}
             </nav>
             {tab === "overview" && <Overview plan={plan} />}
             {tab === "sections" && <Sections plan={plan} />}
+            {tab === "judges" && (
+              <JudgesView report={judge} judging={judging} error={judgeError} panel={panelInfo}
+                onRun={(fresh) => evaluate(plan.run_id, fresh)} />
+            )}
             {tab === "goodbarber" && (
               <pre className="rounded-2xl bg-card p-5 text-sm whitespace-pre-wrap shadow-sm">{setup || "Pas encore publié"}</pre>
             )}
@@ -494,6 +523,175 @@ function SourcesView({ plan }: { plan: AppPlan }) {
           {Object.entries(ev.socials).map(([k, v]) => <li key={k}><b>{k}</b> : <a href={v} target="_blank" className="text-brand">{v}</a></li>)}
         </ul>
       </Card>
+    </div>
+  );
+}
+
+const VERDICT: Record<JudgeVerdict, { label: string; cls: string }> = {
+  pret: { label: "Prête à publier", cls: "bg-emerald-100 text-emerald-800" },
+  a_retoucher: { label: "À retoucher", cls: "bg-amber-100 text-amber-800" },
+  a_refaire: { label: "À refaire", cls: "bg-red-100 text-red-700" },
+};
+
+const CRITERION_LABEL: Record<string, string> = {
+  bonne_entite: "Bonne entité (pas d'homonyme)",
+  fidelite: "Fidélité aux sources",
+  provenance: "Traçabilité (source / IA)",
+  personnalisation: "Personnalisation",
+  pertinence_rubriques: "Pertinence des rubriques",
+  mise_en_forme: "Mise en forme",
+  coherence_ux: "Cohérence et UX",
+};
+
+const scoreColor = (n: number) => (n >= 7.5 ? "bg-emerald-500" : n >= 5 ? "bg-amber-400" : "bg-red-500");
+
+/** Évaluation par les juges IA : note du panel, détail par critère et par juge, désaccords, faits suspects. */
+function JudgesView({ report, judging, error, panel, onRun }: {
+  report: JudgeReport | null; judging: boolean; error: string | null; panel: JudgePanelInfo | null; onRun: (fresh: boolean) => void;
+}) {
+  const ag = report?.aggregate;
+  const okJudges = report?.judges.filter((j) => j.ok) ?? [];
+  const labelOf = (id: string) => report?.judges.find((j) => j.id === id)?.label.split(" (")[0] ?? id;
+  return (
+    <div className="space-y-4">
+      <Card title="Évaluation par les juges IA">
+        <p className="text-sm text-slate-600">
+          Avant la publication, plusieurs modèles gratuits de familles différentes relisent indépendamment les sources
+          et l&apos;app : bonne entité, fidélité, mise en forme, rubriques. Les corrections voulues par la majorité sont
+          appliquées au plan, puis ils renotent. En cas de problème bloquant, l&apos;agent vous demande avant de publier.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2 text-xs">
+          {(report?.judges ?? panel?.judges ?? []).map((j) => {
+            const r = j as { ok?: boolean; skipped?: boolean; error?: string; available?: boolean };
+            const state = report ? (r.ok ? "ok" : r.skipped ? "skip" : "err") : r.available ? "ready" : "skip";
+            return (
+              <span key={j.id} title={r.error ?? j.model}
+                className={`rounded-full px-3 py-1 ${state === "ok" || state === "ready" ? "bg-brand/10 text-fg" : state === "err" ? "bg-red-50 text-red-700" : "bg-slate-100 text-slate-400 line-through"}`}>
+                {state === "ok" ? "✓ " : state === "err" ? "✕ " : ""}{j.label}{state === "skip" ? ` (${j.key} manquante)` : ""}
+              </span>
+            );
+          })}
+        </div>
+        <div className="mt-4 flex gap-2">
+          <button type="button" disabled={judging} onClick={() => onRun(!!report)}
+            className="rounded-xl bg-accent px-4 py-2 font-semibold text-on-accent hover:brightness-105 disabled:opacity-50">
+            {judging ? "Les juges délibèrent…" : report ? "Renoter l'app (sans corriger)" : "Faire noter l'app"}
+          </button>
+        </div>
+        {error && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      </Card>
+
+      {ag && ag.overall != null && (
+        <>
+          <Card title="Verdict du panel">
+            <div className="flex flex-wrap items-center gap-5">
+              {report?.rejudged && report.before?.overall != null && report.before.overall !== ag.overall && (
+                <div className="text-center text-slate-400">
+                  <p className="font-display text-3xl font-bold line-through">{report.before.overall}</p>
+                  <p className="text-xs">avant corrections</p>
+                </div>
+              )}
+              <div className="text-center">
+                <p className="font-display text-5xl font-extrabold">{ag.overall}<span className="text-xl text-slate-400">/10</span></p>
+                <p className="text-xs text-slate-500">{ag.judges_ok} juge(s) sur {ag.judges_total}</p>
+              </div>
+              {ag.verdict && (
+                <div>
+                  <span className={`rounded-full px-4 py-1.5 font-semibold ${VERDICT[ag.verdict].cls}`}>{VERDICT[ag.verdict].label}</span>
+                  <p className="mt-2 text-xs text-slate-500">
+                    Votes : {Object.entries(ag.votes).map(([v, n]) => `${VERDICT[v as JudgeVerdict]?.label ?? v} ${n}`).join(" · ")}
+                  </p>
+                </div>
+              )}
+            </div>
+            {report?.decision && (
+              <p className={`mt-3 rounded-xl p-3 text-sm ${report.publish === false ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-800"}`}>
+                {report.publish === false ? "⛔" : "✓"} Décision : {report.decision}
+                {ag.blocking_reasons?.length ? ` (${ag.blocking_reasons.join(" ; ")})` : ""}
+              </p>
+            )}
+            {ag.disagreements.length > 0 && (
+              <p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+                ⚠ Désaccord entre juges sur : {ag.disagreements.map((c) => CRITERION_LABEL[c] ?? c).join(", ")}
+              </p>
+            )}
+          </Card>
+
+          <Card title="Notes par critère">
+            <ul className="space-y-3">
+              {Object.entries(ag.criteria).map(([c, x]) => (
+                <li key={c}>
+                  <div className="flex items-baseline justify-between text-sm">
+                    <span className="font-medium" title={x.description}>
+                      {CRITERION_LABEL[c] ?? c}{x.disagreement && <span className="ml-2 text-xs text-amber-700">⚠ désaccord</span>}
+                    </span>
+                    <span className="font-mono font-semibold">{x.mean}/10</span>
+                  </div>
+                  <div className="mt-1 h-2 rounded-full bg-slate-100">
+                    <div className={`h-2 rounded-full ${scoreColor(x.mean)}`} style={{ width: `${x.mean * 10}%` }} />
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {Object.entries(x.by_judge).map(([j, n]) => `${labelOf(j)} ${n}`).join(" · ")}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </Card>
+
+          {!!report?.corrections?.length && (
+            <Card title={`Corrections appliquées avant publication (${report.corrections.length})`}>
+              <ul className="space-y-2 text-sm">
+                {report.corrections.map((c, i) => (
+                  <li key={i}>
+                    <span className={`mr-2 rounded px-1.5 py-0.5 text-xs ${c.action.startsWith("retrait") ? "bg-red-50 text-red-700" : "bg-brand/10 text-fg"}`}>{c.action}</span>
+                    {c.after ? (
+                      <><span className="text-slate-400 line-through">{c.before}</span> → <b>{c.after}</b></>
+                    ) : (
+                      <b>{c.title}</b>
+                    )}
+                    <span className="ml-1 text-xs text-slate-500">
+                      {c.reason ? `: ${c.reason} ` : ""}({c.judges.map(labelOf).join(", ")})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
+          {ag.suspect_facts.length > 0 && (
+            <Card title="Faits à vérifier (absents des sources selon les juges)">
+              <ul className="space-y-1 text-sm">
+                {ag.suspect_facts.map((f) => (
+                  <li key={f.fact}>• {f.fact} <span className="text-xs text-slate-500">({f.judges.map(labelOf).join(", ")})</span></li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {okJudges.map((j) => (
+              <div key={j.id} className="rounded-2xl bg-card p-5 shadow-sm">
+                <div className="flex items-baseline justify-between">
+                  <p className="font-semibold">{j.label}</p>
+                  {j.verdict && <span className={`rounded-full px-2 py-0.5 text-xs ${VERDICT[j.verdict].cls}`}>{VERDICT[j.verdict].label}</span>}
+                </div>
+                <p className="text-xs text-slate-500">{j.model} · {j.seconds} s</p>
+                {j.summary && <p className="mt-2 text-sm italic">« {j.summary} »</p>}
+                <details className="mt-2 text-sm">
+                  <summary className="cursor-pointer text-slate-500">Justifications</summary>
+                  <ul className="mt-2 space-y-1.5">
+                    {Object.entries(j.scores ?? {}).map(([c, s]) => (
+                      <li key={c}><b>{CRITERION_LABEL[c] ?? c} : {s.score}/10</b> <span className="text-slate-600">{s.justification}</span></li>
+                    ))}
+                  </ul>
+                  {!!j.strengths?.length && <p className="mt-2 text-emerald-700">+ {j.strengths.join(" · ")}</p>}
+                  {!!j.weaknesses?.length && <p className="mt-1 text-red-700">− {j.weaknesses.join(" · ")}</p>}
+                </details>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

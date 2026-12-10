@@ -130,7 +130,9 @@ def _gemini_schema(node):
     return {k: _gemini_schema(v) for k, v in node.items()}
 
 
-def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int) -> T:
+def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int,
+                       models: list[str] | None = None, temperature: float = 0.4) -> T:
+    """`models` : liste de modèles à essayer (par défaut GEMINI_MODEL puis ses secours)."""
     import httpx
 
     schema = _gemini_schema(_inline_refs(model.model_json_schema()))
@@ -138,10 +140,10 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema,
-                             "maxOutputTokens": max_tokens, "temperature": 0.4},
+                             "maxOutputTokens": max_tokens, "temperature": temperature},
     }
     headers = {"x-goog-api-key": config.GOOGLE_API_KEY}
-    models = list(dict.fromkeys([config.GEMINI_MODEL] + [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]))
+    models = models or list(dict.fromkeys([config.GEMINI_MODEL] + [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]))
 
     def post(mdl: str):
         """Appel avec deux nouvelles tentatives sur surcharge (429/5xx) : 2 s puis 5 s, puis modèle suivant."""
@@ -202,20 +204,25 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
     raise RuntimeError(f"Gemini : réponse JSON invalide ou service indisponible ({str(last)[:200]})")
 
 
-def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int, name: str = "openai") -> T:
+def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int, name: str = "openai",
+                       endpoint: tuple[str, str, str] | None = None, temperature: float | None = None) -> T:
     """Service compatible OpenAI (ChatGPT, Groq...) en mode JSON : le schéma est donné dans la consigne,
     puis validé (lecture tolérante). Requête trop grosse pour l'offre gratuite : sources raccourcies."""
     import httpx
 
-    key, base, mdl = COMPAT[name]()
+    key, base, mdl = endpoint or COMPAT[name]()  # endpoint = (clé, adresse, modèle) explicites (ex. juges)
     schema = json.dumps(_inline_refs(model.model_json_schema()), ensure_ascii=False)
 
     def body(p: str) -> dict:
-        return {"model": mdl,
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": p + "\n\nRéponds uniquement en JSON valide conforme à ce schéma :\n" + schema}],
-                "response_format": {"type": "json_object"},
-                "max_completion_tokens": max_tokens}
+        b = {"model": mdl,
+             "messages": [{"role": "system", "content": system},
+                          {"role": "user", "content": p + "\n\nRéponds uniquement en JSON valide conforme à ce schéma :\n" + schema}],
+             "response_format": {"type": "json_object"}}
+        # Mistral attend max_tokens ; les autres (OpenAI, Groq) max_completion_tokens
+        b["max_tokens" if "mistral.ai" in base else "max_completion_tokens"] = max_tokens
+        if temperature is not None:
+            b["temperature"] = temperature
+        return b
 
     last: Exception | None = None
     cur = prompt

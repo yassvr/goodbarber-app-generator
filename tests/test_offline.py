@@ -26,6 +26,7 @@ def test_pipeline_dry_run(site, tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "RUNS_DIR", tmp_path)
     monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "")
     monkeypatch.setattr(config, "GOODBARBER_MCP", "off")
+    monkeypatch.setattr(config, "JUDGE_GATE", False)  # pas d'appel réel aux juges IA
     from gbgen.models import BusinessInput
     from gbgen.pipeline import run
 

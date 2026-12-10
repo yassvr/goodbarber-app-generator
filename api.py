@@ -7,6 +7,9 @@ GET  /runs/{id}/events          -> Server-Sent Events : lignes de log en direct,
 GET  /runs/{id}                 -> app_plan.json
 GET  /runs/{id}/preview         -> maquette téléphone en HTML
 GET  /feeds/{id}/{section}.xml  -> flux RSS pour une section RSS GoodBarber
+GET  /judges                    -> panel de juges IA (disponibles / clé manquante)
+POST /runs/{id}/judge           -> nouvelle évaluation par les juges IA (sans corriger), renvoie judge.json
+GET  /runs/{id}/judge           -> rapport des juges (contrôle avant publication + corrections)
 """
 from __future__ import annotations
 
@@ -161,6 +164,42 @@ def setup(rid: str):
 @app.get("/runs/{rid}/result")
 def gb_result(rid: str):
     return cache.load(rid, "goodbarber_result") or {}
+
+
+# ---------- LLM-as-a-judge ----------
+JUDGING: dict[str, threading.Lock] = {}
+
+
+@app.get("/judges")
+def judges():
+    from gbgen import config
+    from gbgen.judge import CRITERIA, panel
+    return {"gate": config.JUDGE_GATE, "judges": panel(), "criteria": CRITERIA}
+
+
+@app.get("/runs/{rid}/judge")
+def get_judge(rid: str):
+    j = cache.load(rid, "judge")
+    if j is None:
+        raise HTTPException(404, "pas encore évalué")
+    return j
+
+
+@app.post("/runs/{rid}/judge")
+def post_judge(rid: str, fresh: bool = False):
+    """Lance le panel (juges en parallèle, ~10 à 60 s). Une seule évaluation à la fois par run."""
+    from gbgen.judge import judge_run
+    if cache.load(rid, "app_plan") is None:
+        raise HTTPException(404, "plan introuvable")
+    lock = JUDGING.setdefault(rid, threading.Lock())
+    with lock:  # un second appel simultané attend le premier puis relit son résultat
+        if not fresh and (j := cache.load(rid, "judge")) is not None:
+            return j
+        log = LOGS.setdefault(rid, [])
+        try:
+            return judge_run(rid, log=log.append)
+        except Exception as e:
+            raise HTTPException(503, str(e)[:300])
 
 
 @app.get("/feeds/{rid}/{section}.xml")

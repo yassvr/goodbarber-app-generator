@@ -1,4 +1,4 @@
-import type { AppPlan, RunInput } from "./types";
+import type { AppPlan, JudgePanelInfo, JudgeReport, RunInput } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -60,4 +60,23 @@ export async function answerQuestion(runId: string, answer: string): Promise<voi
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ answer }),
   });
+}
+
+/** Panel de juges IA configuré (clés présentes ou manquantes). */
+export async function getJudges(): Promise<JudgePanelInfo | null> {
+  const r = await fetch(`${API_URL}/judges`);
+  return r.ok ? r.json() : null;
+}
+
+/** Évaluation déjà faite (null sinon). */
+export async function getJudgeReport(runId: string): Promise<JudgeReport | null> {
+  const r = await fetch(`${API_URL}/runs/${runId}/judge`);
+  return r.ok ? r.json() : null;
+}
+
+/** Fait noter l'app par le panel de juges IA (10 à 60 s). */
+export async function runJudges(runId: string, fresh = false): Promise<JudgeReport> {
+  const r = await fetch(`${API_URL}/runs/${runId}/judge?fresh=${fresh}`, { method: "POST" });
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `Juges : erreur ${r.status}`);
+  return r.json();
 }

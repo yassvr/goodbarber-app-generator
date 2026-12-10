@@ -75,3 +75,79 @@ export interface RunInput {
   fresh: boolean;
   publish?: boolean;
 }
+
+// Reflet de gbgen/judge.py (LLM-as-a-judge)
+export type JudgeVerdict = "pret" | "a_retoucher" | "a_refaire";
+
+export interface JudgeResult {
+  id: string;
+  label: string;
+  provider: string;
+  model: string;
+  key: string;
+  ok: boolean;
+  skipped?: boolean;
+  error?: string;
+  seconds?: number;
+  scores?: Record<string, { score: number; justification: string }>;
+  suspect_facts?: string[];
+  strengths?: string[];
+  weaknesses?: string[];
+  verdict?: JudgeVerdict;
+  summary?: string;
+}
+
+export interface CriterionAggregate {
+  description: string;
+  mean: number;
+  median: number;
+  min: number;
+  max: number;
+  spread: number;
+  by_judge: Record<string, number>;
+  disagreement: boolean;
+}
+
+export interface JudgeAggregate {
+  overall: number | null;
+  overall_100: number | null;
+  verdict: JudgeVerdict | null;
+  votes: Record<string, number>;
+  criteria: Record<string, CriterionAggregate>;
+  disagreements: string[];
+  suspect_facts: { fact: string; judges: string[] }[];
+  judges_ok: number;
+  judges_total: number;
+  blocking?: boolean;
+  blocking_reasons?: string[];
+}
+
+export interface JudgeCorrection {
+  action: string; // "retrait" | "retrait rubrique" | "mise en forme"
+  target: string;
+  title?: string;
+  field?: string;
+  before?: string;
+  after?: string;
+  judges: string[];
+  reason: string;
+}
+
+export interface JudgeReport {
+  run_id: string;
+  created_at: string;
+  mode?: "gate" | "manual";
+  criteria: Record<string, string>;
+  before?: JudgeAggregate;
+  corrections?: JudgeCorrection[];
+  rejudged?: boolean;
+  publish?: boolean;
+  decision?: string;
+  aggregate: JudgeAggregate;
+  judges: JudgeResult[];
+}
+
+export interface JudgePanelInfo {
+  gate: boolean;
+  judges: { id: string; label: string; model: string; available: boolean; key: string }[];
+}
