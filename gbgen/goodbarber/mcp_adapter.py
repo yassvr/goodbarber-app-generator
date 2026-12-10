@@ -826,31 +826,11 @@ class McpPublisher:
         if not tagline or len(tagline) > 60:
             cat = self.plan.profile.category if self.plan.profile.category not in ("default", "person") else ""
             tagline = " · ".join(x for x in (cat.capitalize(), self.plan.input.city) if x) or self.plan.app_name
-        # 1. héros : on réutilise le bloc « navigation » du modèle (slider) avec nos textes et photos
+        # 1. héros : on réutilise le bloc « navigation » du modèle (slider). Chaque diapo est un élément
+        #    « link:<id> » (ids = clés du champ current) : diapo 1 = l'entité, les suivantes = nos rubriques.
         hero = next((b for b in blocks if b.get("type") == "navigation"), None)
         if hero:
-            tgt = {"scope": "home_block", "item": str(hero["id"])}
-            await self.set_visible_on(tgt, "héros")
-            opts = await self.options(tgt, ("texts", "images", "link"))
-            elems = sorted({o.get("element") for o in opts if o.get("element")} - {None})
-            imgs = self.hero_images(max(1, len(elems)))
-            el_index = {e: k for k, e in enumerate(elems)}
-
-            def pick(o):
-                lab = norm(f"{o.get('item', '')} {o.get('label', '')} {o.get('role', '')}")
-                if o["intent"] == "images" and o.get("detail") in (None, "image") and imgs:
-                    return imgs[el_index.get(o.get("element"), 0) % len(imgs)]
-                if o["intent"] == "texts":
-                    if "button" in lab or "bouton" in lab or "cta" in lab:
-                        return cta_label
-                    if "sub" in lab or "description" in lab or "text" in lab and "title" not in lab:
-                        return tagline
-                    if "title" in lab or "titre" in lab:
-                        return self.plan.app_name
-                if o["intent"] == "link":
-                    return cta_link
-                return None
-            await self.apply_options(tgt, opts, pick, "héros de l'accueil")
+            await self.hero_slides(str(hero["id"]), pages, cta_label, cta_link, tagline)
         # 2. ordre : héros, nos rubriques (galerie, carte...), mentions légales à la fin
         ours = [b for b in blocks if b.get("type") == "content" and str(b.get("page")) in self.used_ids]
         prio = {"photo_galleries": 1, "articles": 2, "events": 2, "map": 3}
@@ -873,6 +853,57 @@ class McpPublisher:
                 await self.apply_options(tgt, opts, lambda o: txt if "background" not in norm(
                     f"{o.get('item')} {o.get('label')}") and o.get("detail") in (None, "color") else None,
                     "contraste des mentions légales")
+
+    async def hero_slides(self, block_id: str, pages: dict, cta_label: str, cta_link: dict | None, tagline: str) -> None:
+        tgt = {"scope": "home_block", "item": block_id}
+        opts = await self.options(tgt, ("texts", "link", "images"))
+        ids: list[str] = []
+        for o in opts:
+            if isinstance(o.get("current"), dict):
+                ids += [k for k in o["current"] if k not in ids]
+        if not ids:
+            self.step("héros de l'accueil", False, "diapos non lues (voir mcp_debug.json)")
+            return
+        # diapos : l'entité, puis nos rubriques (pages remplies par ce run), avec une photo chacune
+        imgs = self.hero_images(len(ids) + 4)
+        slides = [{"title": self.plan.app_name, "description": tagline, "button": cta_label, "link": cta_link,
+                   "image": imgs[0] if imgs else None}]
+        labels = {"photo_galleries": ("Voir les photos", "Galerie"), "map": ("Itinéraire", "Nous trouver"),
+                  "contact": ("Contacter", "Contact"), "videos": ("Regarder", "Vidéos"), "events": ("Voir les dates", "Agenda"),
+                  "articles": ("Lire", "Actualités"), "about_page": ("Découvrir", "À propos")}
+        why = {s.title: (s.why or s.description) for s in self.plan.sections}
+        k = 1
+        for pid, pg in pages.items():
+            if pid not in self.used_ids or str(pg.get("type")) not in labels or len(slides) >= len(ids):
+                continue
+            btn, _ = labels[str(pg.get("type"))]
+            slides.append({"title": pg.get("name") or labels[str(pg.get("type"))][1], "description": why.get(pg.get("name"), ""),
+                           "button": btn, "link": {"page": pid}, "image": imgs[k % len(imgs)] if imgs else None})
+            k += 1
+        done = 0
+        for eid, sl in zip(ids, slides):
+            et = {**tgt, "element": f"link:{eid}"}
+            changes = [{"intent": "texts", "item": "link.title", "value": sl["title"][:35]},
+                       {"intent": "texts", "item": "link.description", "value": (sl["description"] or "")[:60]},
+                       {"intent": "texts", "item": "link.button_title", "value": sl["button"][:22]}]
+            if sl["link"]:
+                changes.append({"intent": "link", "item": "link", "value": sl["link"]})
+            ok, data = await self.gb.call("myapp_change", {**self.app, "target": et, "changes": changes})
+            if not ok:  # un champ refusé : on passe champ par champ
+                ok = False
+                for ch in changes:
+                    ok2, _ = await self.gb.call("myapp_change", {**self.app, "target": et, "changes": [ch]})
+                    ok = ok or ok2
+            if sl["image"]:  # une image va seule dans son appel
+                await self.gb.call("myapp_change", {**self.app, "target": et, "changes": [
+                    {"intent": "images", "item": "link", "detail": "image", "value": sl["image"]}]})
+            done += ok
+        # diapos du modèle en trop : on les retire (sinon « Lunch menu », « Open day »... restent)
+        removed = 0
+        for eid in ids[len(slides):]:
+            ok, _ = await self.gb.call("myapp_remove", {**self.app, "target": {**tgt, "element": f"link:{eid}"}})
+            removed += ok
+        self.step("héros de l'accueil", done > 0, f"{done}/{len(slides)} diapo(s) réglée(s), {removed} retirée(s)")
 
     async def set_visible_on(self, target: dict, label: str) -> None:
         for value in (True, "visible"):

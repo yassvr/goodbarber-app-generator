@@ -147,3 +147,32 @@ def test_create_app_from_scratch(monkeypatch):
     assert create[0]["base"] == {"starter": "restaurant", "theme": "321"} and create[0]["drop_pages"] == ["Shop", "Blog"]
     assert create[1] == {"draft": draft}
     assert pub.app == {"app": "4700001"} and pub.created_app_id == "4700001"
+
+
+def test_hero_slides_use_element_ids():
+    cur = {"111": "Welcome", "222": "Families", "333": "Lunch"}
+
+    class GB(FakeGB):
+        async def _call(self, name, args):
+            t = args.get("target", {})
+            if name == "myapp_get_app" and t.get("scope") == "home_block":
+                self.calls.append((name, args))
+                if "intent" not in args:
+                    return True, {"summarized": True, "intents": [{"intent": "texts"}, {"intent": "link"}]}
+                return True, {"options": [{"intent": args["intent"], "item": "link.title", "current": cur,
+                                           "element": "link"}]}
+            if name in ("myapp_change", "myapp_remove") and t.get("scope") == "home_block":
+                self.calls.append((name, args))
+                return True, {"status": "ok"}
+            return await super()._call(name, args)
+
+    gb = GB()
+    pub = McpPublisher(gb, plan(), log=lambda *_: None)
+    pub.used_ids = {"500"}
+    asyncio.run(pub.hero_slides("9", {"500": {"id": "500", "name": "Galerie", "type": "photo_galleries"}},
+                                "Réserver", {"phone": "+33 1"}, "Café · Ajaccio"))
+    ch = [c[1] for c in gb.calls if c[0] == "myapp_change"]
+    assert ch[0]["target"]["element"] == "link:111" and ch[0]["changes"][0]["value"] == "Chez Test"
+    assert {"intent": "link", "item": "link", "value": {"phone": "+33 1"}} in ch[0]["changes"]
+    assert any(c["target"]["element"] == "link:222" and c["changes"][0]["value"] == "Galerie" for c in ch)
+    assert [c[1]["target"]["element"] for c in gb.calls if c[0] == "myapp_remove"] == ["link:333"]
