@@ -5,6 +5,7 @@ import re
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from .. import config
 from ..content_filter import sensitive_reason
 from ..models import Asset, BusinessInput, Evidence, Source, SourceKind
 from . import opendata, search, website
@@ -232,6 +233,20 @@ def gather(inp: BusinessInput, log=lambda *_: None, ask: Ask = _no_ask) -> Evide
             re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', html)
         if m and m.group(1).startswith("http"):
             ev.images.append(Asset(url=m.group(1), alt=s.title[:120], source_url=s.url))
+
+    # 3c. photos Google Images (Serper) : bandeau et galerie quand le site en a peu
+    if config.SERPER_API_KEY:
+        q = " ".join(x for x in (inp.name, inp.city) if x)
+        have = {a.url for a in ev.images}
+        imgs = search.serper_images(q, inp.name, n=8, hero=True) + search.serper_images(q, inp.name, n=12)
+        added = 0
+        for x in imgs:
+            if x["url"] not in have:
+                have.add(x["url"])
+                ev.images.append(Asset(url=x["url"], alt=x["title"][:120], source_url=x["page"]))
+                added += 1
+        if added:
+            log(f"  {added} photo(s) trouvée(s) par la recherche d'images")
 
     # 4. données ouvertes
     log("Données ouvertes (SIRENE)...")

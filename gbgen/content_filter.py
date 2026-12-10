@@ -145,10 +145,11 @@ OG_IMAGE = re.compile(r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:ima
                       r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:image|twitter:image)', re.I)
 
 
-def fill_images(plan, ev=None, log=lambda *_: None, max_fetch: int = 10) -> None:
+def fill_images(plan, ev=None, log=lambda *_: None, max_fetch: int = 10, max_search: int = 10) -> None:
     """Pas de case grise dans l'app : chaque article / événement / page reçoit une image.
     1) l'image de partage (og:image) de la page source de l'article ; 2) sinon une photo de l'établissement
-    (galerie, accueil, site), différente d'un élément à l'autre."""
+    (galerie, accueil, site), différente d'un élément à l'autre.
+    Entre les deux : recherche d'images (Serper) sur le titre de l'élément et le nom, si la clé est là."""
     from urllib.parse import urljoin
     from .sources import website
     pool, seen = [], set()
@@ -162,7 +163,10 @@ def fill_images(plan, ev=None, log=lambda *_: None, max_fetch: int = 10) -> None
         if a.url.startswith("http") and _img_key(a.url) not in seen and not re.search(r"logo|icon|favicon|\.svg", a.url, re.I):
             seen.add(_img_key(a.url))
             pool.append(a.url)
-    fetched, k, n_og, n_pool = 0, 0, 0, 0
+    from .sources.search import serper_images
+    name = plan.input.name
+    used = {_img_key(it.image_url) for sec in plan.sections for it in sec.items if it.image_url}
+    fetched, k, n_og, n_pool, searched, n_search = 0, 0, 0, 0, 0, 0
     for sec in plan.sections:
         typ = getattr(sec.type, "value", sec.type)
         if typ not in ("article", "events", "custom_page", "maps", "catalog"):
@@ -180,9 +184,19 @@ def fill_images(plan, ev=None, log=lambda *_: None, max_fetch: int = 10) -> None
                     it.image_url = urljoin(src, _unescape(img))
                     n_og += 1
                     continue
+            if searched < max_search:  # recherche d'images (Serper) : « titre de l'article + nom de l'entité »
+                searched += 1
+                q = f"{it.title if typ != 'custom_page' else sec.title} {name} {plan.input.city or ''}".strip()
+                hit = next((x["url"] for x in serper_images(q, name, n=5) if _img_key(x["url"]) not in used), None)
+                if hit:
+                    used.add(_img_key(hit))
+                    it.image_url = hit
+                    n_search += 1
+                    continue
             if pool:
                 it.image_url = pool[k % len(pool)]
                 k += 1
                 n_pool += 1
-    if n_og or n_pool:
-        log(f"   · images ajoutées : {n_og} depuis les articles, {n_pool} photos de l'établissement")
+    if n_og or n_pool or n_search:
+        log(f"   · images ajoutées : {n_og} depuis les articles, {n_search} par recherche d'images, "
+            f"{n_pool} photos de l'établissement")

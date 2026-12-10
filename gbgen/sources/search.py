@@ -211,3 +211,42 @@ def guess_website(results: list[Source], name: str) -> str | None:
         if s.kind == SourceKind.search and s.url:
             return s.url
     return None
+
+
+# ---------- Images (Serper, recherche Google Images) ----------
+_IMG_CACHE: dict[str, list[dict]] = {}
+SIGNED_CDN = re.compile(r"cdninstagram|fbcdn|scontent[.-]|lookaside|gstatic\.com|googleusercontent", re.I)
+IMG_JUNK = re.compile(r"logo|icon|favicon|avatar|sprite|placeholder|qr-?code|badge|\.svg", re.I)
+
+
+def serper_images(query: str, name: str, n: int = 10, hero: bool = False) -> list[dict]:
+    """Photos trouvées par Google Images (Serper) pour une requête : {url, title, page, w, h}.
+    Filtres : taille et format des règles de design (paysage pour le bandeau), pas de lien signé
+    Instagram / Facebook (expire), pas de logo, et le nom complet de l'entité dans le titre ou la page."""
+    if not config.SERPER_API_KEY or not query.strip():
+        return []
+    if query not in _IMG_CACHE:
+        try:
+            r = httpx.post("https://google.serper.dev/images", timeout=20,
+                           headers={"X-API-KEY": config.SERPER_API_KEY},
+                           json={"q": query, "num": max(n, 10), "gl": "fr", "hl": "fr"})
+            r.raise_for_status()
+            _IMG_CACHE[query] = r.json().get("images", []) or []
+        except httpx.HTTPError:
+            _IMG_CACHE[query] = []
+    from ..design_rules import image_ok
+    toks = _tokens(name)
+    out = []
+    for x in _IMG_CACHE[query]:
+        u = x.get("imageUrl") or ""
+        w, h = int(x.get("imageWidth") or 0), int(x.get("imageHeight") or 0)
+        if not u.startswith("http") or SIGNED_CDN.search(u) or IMG_JUNK.search(u):
+            continue
+        if not image_ok(w, h, hero=hero):
+            continue
+        blob = _ascii(f"{x.get('title', '')} {x.get('link', '')} {x.get('domain', '')} {x.get('source', '')}")
+        blob_compact = re.sub(r"[^a-z0-9]", "", blob)
+        if toks and not all(t in blob or t in blob_compact for t in toks):
+            continue  # photo d'un homonyme ou d'un autre sujet
+        out.append({"url": u, "title": x.get("title", ""), "page": x.get("link"), "w": w, "h": h})
+    return out[:n]
