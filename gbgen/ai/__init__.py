@@ -87,7 +87,7 @@ class SectionsPlan(BaseModel):
 def _note_backup(log) -> None:
     used = llm.LAST_PROVIDER.get()
     if used and used != llm.provider():
-        log(f"  IA principale indisponible : relais par {'ChatGPT' if used == 'openai' else used}")
+        log(f"  IA principale indisponible : relais par {({'openai': 'ChatGPT', 'groq': 'Groq'}).get(used, used)}")
 
 
 def _ai_down(e: Exception, ask) -> bool:

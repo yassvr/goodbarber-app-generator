@@ -72,12 +72,15 @@ def _parse_lenient(model: Type[T], text: str) -> T:
 
 
 KEYS = {"anthropic": lambda: config.ANTHROPIC_API_KEY, "gemini": lambda: config.GOOGLE_API_KEY,
-        "openai": lambda: config.OPENAI_API_KEY}
+        "groq": lambda: config.GROQ_API_KEY, "openai": lambda: config.OPENAI_API_KEY}
+# services compatibles OpenAI : (clé, adresse, modèle)
+COMPAT = {"openai": lambda: (config.OPENAI_API_KEY, config.OPENAI_BASE_URL, config.OPENAI_MODEL),
+          "groq": lambda: (config.GROQ_API_KEY, config.GROQ_BASE_URL, config.GROQ_MODEL)}
 
 
 def providers() -> list[str]:
-    """Fournisseurs disponibles, le principal d'abord, puis les secours (Gemini avant OpenAI)."""
-    have = [p for p in ("anthropic", "gemini", "openai") if KEYS[p]()]
+    """Fournisseurs disponibles, le principal d'abord, puis les secours (Gemini, Groq gratuit, puis OpenAI)."""
+    have = [p for p in ("anthropic", "gemini", "groq", "openai") if KEYS[p]()]
     forced = (config.LLM_PROVIDER or "").lower()
     if forced in have:
         have.remove(forced)
@@ -199,46 +202,54 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
     raise RuntimeError(f"Gemini : réponse JSON invalide ou service indisponible ({str(last)[:200]})")
 
 
-def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int) -> T:
-    """ChatGPT en mode JSON : le schéma est donné dans la consigne, puis validé (lecture tolérante)."""
+def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int, name: str = "openai") -> T:
+    """Service compatible OpenAI (ChatGPT, Groq...) en mode JSON : le schéma est donné dans la consigne,
+    puis validé (lecture tolérante). Requête trop grosse pour l'offre gratuite : sources raccourcies."""
     import httpx
 
-    schema = _inline_refs(model.model_json_schema())
-    body = {
-        "model": config.OPENAI_MODEL,
-        "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": prompt + "\n\nRéponds uniquement en JSON valide conforme à ce schéma :\n"
-                      + json.dumps(schema, ensure_ascii=False)}],
-        "response_format": {"type": "json_object"},
-        "max_completion_tokens": max_tokens,
-    }
+    key, base, mdl = COMPAT[name]()
+    schema = json.dumps(_inline_refs(model.model_json_schema()), ensure_ascii=False)
+
+    def body(p: str) -> dict:
+        return {"model": mdl,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": p + "\n\nRéponds uniquement en JSON valide conforme à ce schéma :\n" + schema}],
+                "response_format": {"type": "json_object"},
+                "max_completion_tokens": max_tokens}
+
     last: Exception | None = None
+    cur = prompt
     for wait in (2, 5, None):
         try:
-            r = httpx.post("https://api.openai.com/v1/chat/completions", json=body, timeout=120,
-                           headers={"Authorization": f"Bearer {config.OPENAI_API_KEY}"})
+            r = httpx.post(f"{base}/chat/completions", json=body(cur), timeout=120,
+                           headers={"Authorization": f"Bearer {key}"})
         except httpx.TransportError as e:
             last = e
             if wait is None:
                 break
             time.sleep(wait)
             continue
+        too_big = r.status_code == 413 or (r.status_code == 429 and re.search(r"too large|tokens per minute|TPM", r.text, re.I))
+        if too_big and len(cur) > 6000:
+            cur = cur[: int(len(cur) * 0.55)]  # le résumé des sources est en tête : on coupe la fin
+            log_error(f"{name} {mdl} requête trop grosse", f"consigne réduite à {len(cur)} caractères")
+            continue
         if r.status_code in (429, 500, 502, 503, 504) and wait is not None:
-            log_error(f"openai {config.OPENAI_MODEL} HTTP {r.status_code}", r.text[:1000])
+            log_error(f"{name} {mdl} HTTP {r.status_code}", r.text[:1000])
             time.sleep(wait)
             continue
         if r.status_code >= 400:
-            log_error(f"openai {config.OPENAI_MODEL} HTTP {r.status_code}", r.text[:2000])
-            raise RuntimeError(f"OpenAI HTTP {r.status_code} : {r.text[:150]}")
+            log_error(f"{name} {mdl} HTTP {r.status_code}", r.text[:2000])
+            raise RuntimeError(f"{name} HTTP {r.status_code} : {r.text[:150]}")
         text = r.json()["choices"][0]["message"].get("content") or ""
         try:
             return _parse_lenient(model, text)
         except Exception as e:  # noqa: BLE001
             last = e
-            log_error(f"openai {model.__name__} invalide", f"{e}\n--- réponse ---\n{text[:20000]}")
+            log_error(f"{name} {model.__name__} invalide", f"{e}\n--- réponse ---\n{text[:20000]}")
             if wait is None:
                 break
-    raise RuntimeError(f"OpenAI : réponse invalide ou service indisponible ({str(last)[:200]})")
+    raise RuntimeError(f"{name} : réponse invalide ou service indisponible ({str(last)[:200]})")
 
 
 def _structured_anthropic(model: Type[T], system: str, prompt: str, max_tokens: int, tool_name: str) -> T:
@@ -270,8 +281,8 @@ def structured(model: Type[T], system: str, prompt: str, max_tokens: int = 8000,
         try:
             if p == "gemini":
                 out = _structured_gemini(model, system, prompt, max_tokens)
-            elif p == "openai":
-                out = _structured_openai(model, system, prompt, max_tokens)
+            elif p in COMPAT:
+                out = _structured_openai(model, system, prompt, max_tokens, name=p)
             else:
                 out = _structured_anthropic(model, system, prompt, max_tokens, tool_name)
             LAST_PROVIDER.set(p)

@@ -22,6 +22,12 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")  # anthropic | gemini | openai | vi
 # OpenAI (ChatGPT) : principal si c'est la seule clé, sinon secours quand Gemini est indisponible
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.4-mini")
+# n'importe quel service compatible OpenAI (OpenRouter, Mistral, Ollama local...) : changer l'adresse et le modèle
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+# Groq : gratuit (avec limites), compatible OpenAI ; secours conseillé quand Gemini est indisponible
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "")
