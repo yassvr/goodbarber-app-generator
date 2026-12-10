@@ -16,7 +16,16 @@ def gather(inp: BusinessInput, log=lambda *_: None) -> Evidence:
     # 1. recherche web (sert aussi à trouver le site s'il manque)
     log("Recherche web...")
     found = search.discover(inp.name, inp.city, log=log)
-    url = inp.url or search.guess_website(found, inp.name)
+    url = inp.url or next((s.url for s in found if s.url and s.kind == SourceKind.search
+                           and search.is_official(s.url, inp.name)), None)
+    if not url and search.provider():  # le site officiel n'est pas dans les résultats : on essaie nom.fr / nom.com
+        for guess in search.official_guesses(inp.name):
+            html = website.fetch_html(guess)
+            if html and any(t in html[:5000].lower() for t in search._tokens(inp.name)):
+                url = guess
+                log(f"  site officiel trouvé : {guess}")
+                break
+    url = url or search.guess_website(found, inp.name)
 
     # 2. exploration du site web
     if url:

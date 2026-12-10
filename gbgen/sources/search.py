@@ -100,14 +100,38 @@ def is_official(url: str, name: str) -> bool:
     return bool(toks) and sum(t in host for t in toks) >= max(1, len(toks) - 1)
 
 
+NOT_PROFILE = {"p", "reel", "reels", "tv", "stories", "popular", "explore", "tags", "hashtag", "watch", "results",
+               "search", "posts", "status", "shorts", "groups", "events", "photo", "photos", "videos", "sharer",
+               "share", "intent", "playlist", "public", "topic", "discover", "tag"}
+
+
 def social_profile(url: str, name: str) -> bool:
-    """URL de profil (instagram.com/compte, youtube.com/@chaine...) qui ressemble au nom, pas un post isolé."""
+    """URL de profil (instagram.com/compte, youtube.com/@chaine...) qui ressemble au nom :
+    pas un post, une page sujet (instagram.com/popular/...), ni une page fan (Nom20233)."""
     u = urlparse(url)
     parts = [x for x in u.path.split("/") if x]
-    if not parts or len(parts) > 2 or parts[0] in ("p", "reel", "watch", "posts", "status", "hashtag", "explore", "shorts"):
+    if not parts or any(x.lower() in NOT_PROFILE for x in parts):
+        return False
+    host = (u.hostname or "").lower()
+    if "youtube" in host:
+        if not (parts[0].startswith("@") or (parts[0] in ("c", "channel", "user") and len(parts) == 2)):
+            return False
+    elif len(parts) != 1:
         return False
     handle = unicodedata.normalize("NFKD", parts[-1].lower()).encode("ascii", "ignore").decode()
+    if re.search(r"\d{3,}$", handle) or re.search(r"(fan|fans|club|lovers|news)$", handle):
+        return False
     return any(t in handle for t in _tokens(name))
+
+
+def official_guesses(name: str) -> list[str]:
+    """Domaines probables du site officiel quand la recherche ne le donne pas (patrickfiori.fr...)."""
+    base = "".join(_tokens(name))
+    dash = "-".join(_tokens(name))
+    out = []
+    for b in dict.fromkeys([base, dash]):
+        out += [f"https://www.{b}.fr", f"https://www.{b}.com", f"https://{b}.corsica"]
+    return out
 
 
 def guess_website(results: list[Source], name: str) -> str | None:
