@@ -29,6 +29,19 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 
+# Mistral (offre gratuite « Experiment », clé sur console.mistral.ai) : juge IA
+MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY", "")
+MISTRAL_BASE_URL = os.getenv("MISTRAL_BASE_URL", "https://api.mistral.ai/v1").rstrip("/")
+
+# LLM-as-a-judge : panel de juges gratuits (ceux dont la clé manque sont ignorés)
+JUDGES = os.getenv("JUDGES", "gemini,llama,mistral,gptoss")
+JUDGE_GEMINI_MODEL = os.getenv("JUDGE_GEMINI_MODEL", GEMINI_MODEL)
+JUDGE_LLAMA_MODEL = os.getenv("JUDGE_LLAMA_MODEL", "llama-3.3-70b-versatile")
+JUDGE_MISTRAL_MODEL = os.getenv("JUDGE_MISTRAL_MODEL", "mistral-small-latest")
+JUDGE_GPTOSS_MODEL = os.getenv("JUDGE_GPTOSS_MODEL", "openai/gpt-oss-120b")
+JUDGE_MAX_CHARS = int(os.getenv("JUDGE_MAX_CHARS", "24000"))  # taille du dossier envoyé à chaque juge
+JUDGE_AUTO = os.getenv("JUDGE_AUTO", "1") == "1"  # 1 => l'interface lance les juges à la fin de chaque run
+
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "")
 BRAVE_API_KEY = os.getenv("BRAVE_API_KEY", "")

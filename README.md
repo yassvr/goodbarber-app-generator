@@ -70,6 +70,31 @@ Le contrat entre tout le monde : `gbgen/models.py`. On le modifie ensemble.
 - `GET /runs/{id}/events` : logs en direct (SSE), puis `event: done`
 - `GET /runs/{id}` : app_plan.json · `GET /runs/{id}/preview` : maquette téléphone
 - `GET /feeds/{id}/{section}.xml` : flux RSS à brancher dans une section RSS GoodBarber
+- `GET /judges` : panel de juges IA · `POST /runs/{id}/judge` : évaluation · `GET /runs/{id}/judge` : judge.json
+
+## Juges IA (LLM-as-a-judge)
+
+Après chaque run, un panel de modèles **gratuits** de familles différentes note l'app générée
+(sources + plan) sur 6 critères du jury, de 1 à 10 : fidélité aux sources, traçabilité source / IA,
+personnalisation, pertinence des rubriques, qualité des contenus, cohérence et UX.
+Les notes sont moyennées, le verdict est voté à la majorité, les écarts de 3 points ou plus sont
+signalés comme désaccords et les faits absents des sources sont listés. Résultat : `runs/<id>/judge.json`,
+onglet « Juges IA » de l'interface.
+
+| Juge | Clé (gratuite) | Modèle par défaut |
+|---|---|---|
+| Gemini | `GOOGLE_API_KEY` (aistudio.google.com) | `GEMINI_MODEL` |
+| Llama 3.3 70B | `GROQ_API_KEY` (console.groq.com) | `llama-3.3-70b-versatile` |
+| GPT-OSS 120B | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| Mistral | `MISTRAL_API_KEY` (console.mistral.ai, offre Experiment) | `mistral-small-latest` |
+
+Un juge sans clé est ignoré. En ligne de commande :
+
+```powershell
+python judge.py --list
+python judge.py --last
+python judge.py <run_id> --judges llama,mistral
+```
 
 ## GoodBarber via MCP
 
