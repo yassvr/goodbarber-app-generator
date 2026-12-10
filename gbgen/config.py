@@ -39,6 +39,7 @@ JUDGE_GEMINI_MODEL = os.getenv("JUDGE_GEMINI_MODEL", GEMINI_MODEL)
 JUDGE_LLAMA_MODEL = os.getenv("JUDGE_LLAMA_MODEL", "llama-3.3-70b-versatile")
 JUDGE_MISTRAL_MODEL = os.getenv("JUDGE_MISTRAL_MODEL", "mistral-small-latest")
 JUDGE_GPTOSS_MODEL = os.getenv("JUDGE_GPTOSS_MODEL", "openai/gpt-oss-120b")
+JUDGE_TIMEOUT = int(os.getenv("JUDGE_TIMEOUT", "60"))  # secondes max par juge (ils tournent en parallèle)
 JUDGE_MAX_CHARS = int(os.getenv("JUDGE_MAX_CHARS", "24000"))  # taille du dossier envoyé à chaque juge
 # 1 => les juges contrôlent et corrigent l'app avant chaque publication (étape 5 du pipeline)
 JUDGE_GATE = os.getenv("JUDGE_GATE", "1") == "1"

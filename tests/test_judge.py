@@ -32,6 +32,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "GROQ_API_KEY", "x")
     monkeypatch.setattr(config, "MISTRAL_API_KEY", "")  # Mistral sans clé : ignoré
     monkeypatch.setattr(config, "JUDGE_REJUDGE", True)
+    monkeypatch.setattr(judge, "_GROQ_IDS", [])  # pas d'appel réseau à la liste des modèles Groq
     return cache
 
 
@@ -85,3 +86,31 @@ def test_gate_blocking_asks_user(env, monkeypatch):
     assert ok
     _, ok = judge.gate("r5", _plan(), None, log=lambda *_: None)  # pas d'interface pour répondre : on ne publie pas
     assert not ok
+
+
+def test_slow_and_failing_judges_never_block(env, monkeypatch):
+    import time
+    from gbgen import config
+    monkeypatch.setattr(config, "JUDGE_TIMEOUT", 1)
+
+    def ask(j, d):
+        if j["id"] == "gemini":
+            time.sleep(3)  # bloqué en nouvelles tentatives
+        raise RuntimeError("groq HTTP 404 : model_not_found")
+    monkeypatch.setattr(judge, "_ask", ask)
+    t0 = time.time()
+    _, ok = judge.gate("r6", _plan(), None, log=lambda *_: None)
+    assert ok and time.time() - t0 < 2.5  # on n'attend pas le juge lent, et on publie quand même
+    rep = env.load("r6", "judge")
+    errs = {j["id"]: j["error"] for j in rep["judges"]}
+    assert "1 s" in errs["gemini"] and "introuvable" in errs["llama"]
+
+
+def test_groq_model_resolution(env, monkeypatch):
+    monkeypatch.setattr(judge, "_GROQ_IDS", ["llama-3.1-8b-instant", "meta-llama/llama-4-maverick-17b-128e-instruct",
+                                             "meta-llama/llama-prompt-guard-2-86m", "openai/gpt-oss-20b"])
+    p = {j["id"]: j["model"] for j in judge.panel()}
+    assert p["llama"] == "meta-llama/llama-4-maverick-17b-128e-instruct"
+    assert p["gptoss"] == "openai/gpt-oss-20b"
+    assert "console.mistral.ai" in judge.short_error(RuntimeError('mistral HTTP 402 : {"code":"billing_no_api_budget"}'),
+                                                     {"provider": "mistral", "model": "m"})

@@ -222,6 +222,9 @@ def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int
         b["max_tokens" if "mistral.ai" in base else "max_completion_tokens"] = max_tokens
         if temperature is not None:
             b["temperature"] = temperature
+        if "gpt-oss" in mdl:
+            # modèle qui « réfléchit » : sans ça, la réflexion peut épuiser le budget et la réponse revient vide
+            b["reasoning_effort"] = "low"
         return b
 
     last: Exception | None = None
@@ -248,7 +251,18 @@ def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int
         if r.status_code >= 400:
             log_error(f"{name} {mdl} HTTP {r.status_code}", r.text[:2000])
             raise RuntimeError(f"{name} HTTP {r.status_code} : {r.text[:150]}")
-        text = r.json()["choices"][0]["message"].get("content") or ""
+        choice = (r.json().get("choices") or [{}])[0]
+        text = (choice.get("message") or {}).get("content") or ""
+        if not text:
+            reason = choice.get("finish_reason")
+            log_error(f"{name} {mdl} réponse vide", f"finish_reason={reason}")
+            if reason == "length" and max_tokens < 16000:
+                max_tokens = min(max_tokens * 2, 16000)  # budget épuisé (souvent en réflexion) : on l'agrandit
+                continue
+            last = RuntimeError(f"réponse vide (finish_reason={reason})")
+            if wait is None:
+                break
+            continue
         try:
             return _parse_lenient(model, text)
         except Exception as e:  # noqa: BLE001
