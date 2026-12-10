@@ -164,6 +164,11 @@ PLACEHOLDER_TITLE = re.compile(r"^(cat[ée]gorie principale|main category|untitl
 NON_LATIN = re.compile(r"[\u0370-\u03FF\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
 
 
+# ids des rubriques métier (gbgen/ai/fallback.TEMPLATES) : mises en avant dans le héros et la barre d'onglets
+CORE_IDS = {"pricing", "planning", "trial", "hours", "coachs", "menu", "booking", "rooms", "services", "activities",
+            "products", "join", "care", "program", "tickets", "practical", "dates", "collections", "story"}
+
+
 def sections_of(data: Any) -> list[dict]:
     """Sections lues avec content_get type section (avec leurs catégories).
     Les catégories (« Catégorie principale »…) portent aussi un section_id : on les exclut."""
@@ -258,24 +263,50 @@ def is_public_url(u: str | None) -> bool:
 _IMG_OK: dict[str, bool] = {}
 
 
+BADGE_URL = re.compile(r"app-?store|google-?play|play\.google|badge|logo|banner|bandeau|download|telecharg|disponible|"
+                       r"icon|picto|sprite|placeholder|qr-?code|button|bouton", re.I)
+
+
+def looks_like_photo(raw: bytes) -> bool:
+    """Vraie photo plutôt que badge, logo ou visuel de texte : taille correcte, format pas trop étiré,
+    et des couleurs variées (un badge App Store / Google Play est presque bicolore)."""
+    try:
+        import io
+
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw))
+        w, h = im.size
+        if w < 320 or h < 200 or not (0.45 <= w / h <= 2.4):
+            return False
+        small = im.convert("RGB").resize((48, 48)).quantize(colors=16)
+        counts = sorted((c for c, _ in small.getcolors() or []), reverse=True)
+        return sum(counts[:2]) / (48 * 48) < 0.75  # deux couleurs qui couvrent tout = graphisme / texte
+    except Exception:  # noqa: BLE001 - illisible : pas une photo exploitable
+        return False
+
+
 def usable_image(u: str | None) -> bool:
-    """Image publique dans un format accepté par GoodBarber (JPEG, PNG, GIF) : on vérifie le vrai type."""
+    """Photo publique au format accepté par GoodBarber (JPEG, PNG, GIF) et qui ressemble à une vraie photo."""
     if not is_public_url(u):
         return False
     if u in _IMG_OK:
         return _IMG_OK[u]
     ok = False
-    try:
-        import httpx
-        with httpx.Client(timeout=6, follow_redirects=True, headers={"User-Agent": config.USER_AGENT}) as c:
-            r = c.head(u)
-            ctype = r.headers.get("content-type", "") if r.status_code < 400 else ""
-            if not ctype.startswith("image/"):  # certains serveurs refusent HEAD : on lit le début du fichier
+    if not BADGE_URL.search(urlparse(u).path):
+        try:
+            import httpx
+            with httpx.Client(timeout=8, follow_redirects=True, headers={"User-Agent": config.USER_AGENT}) as c:
                 with c.stream("GET", u) as g:
-                    ctype = g.headers.get("content-type", "") if g.status_code < 400 else ""
-            ok = ctype.split(";")[0].strip().lower() in ("image/jpeg", "image/jpg", "image/png", "image/gif")
-    except Exception:  # noqa: BLE001 - injoignable : on ne l'envoie pas
-        ok = False
+                    ctype = g.headers.get("content-type", "").split(";")[0].strip().lower() if g.status_code < 400 else ""
+                    if ctype in ("image/jpeg", "image/jpg", "image/png", "image/gif"):
+                        raw = b""
+                        for chunk in g.iter_bytes():
+                            raw += chunk
+                            if len(raw) > 4_000_000:
+                                break
+                        ok = looks_like_photo(raw)
+        except Exception:  # noqa: BLE001 - injoignable : on ne l'envoie pas
+            ok = False
     _IMG_OK[u] = ok
     return ok
 
@@ -521,7 +552,7 @@ class McpPublisher:
             self.step("polices", False, f"typographie non reconnue, à régler à la main : {str(typo)[:300]}")
         site = urlparse(p.input.url or "").hostname or ""
         logo_host = urlparse(i.logo_url or "").hostname or ""
-        if usable_image(i.logo_url) and site and logo_host.removeprefix("www.").endswith(site.removeprefix("www.")):
+        if is_public_url(i.logo_url) and site and logo_host.removeprefix("www.").endswith(site.removeprefix("www.")):
             await self.call("myapp_change", {"target": {"scope": "app", "part": "header"},
                                              "changes": [{"intent": "logo", "value": i.logo_url}]}, "logo")
         elif i.logo_url:
@@ -948,6 +979,37 @@ class McpPublisher:
         self.step(label, n > 0, f"{n} réglage(s) appliqué(s)" if n else "aucun réglage accepté (voir mcp_debug.json)")
         return n
 
+    async def tab_bar(self, data: Any) -> None:
+        """Barre d'onglets du bas : remplace les onglets du modèle (Mon compte, Réglages…) par nos rubriques
+        métier, en gardant Accueil et Menu. Les réglages sont lus (comme pour le héros) avant d'être changés."""
+        pages = {str(p.get("id")): p for p in pages_of(data)}
+        core_titles = [norm(x.title) for x in self.plan.sections if x.id.split("-")[0] in CORE_IDS]
+        ours = [pid for t in core_titles for pid, p in pages.items() if pid in self.used_ids and norm(p.get("name")) == t]
+        ours += [pid for pid in pages if pid in self.used_ids and pid not in ours]
+        if not ours:
+            return
+        for part in ("tab_bar", "tabbar", "navigation", "menu"):
+            tgt = {"scope": "app", "part": part}
+            opts = await self.options(tgt, ("link", "texts"))
+            links = [o for o in opts if o.get("intent") == "link" and o.get("element")]
+            if not links:
+                continue
+            replace = [o for o in links if not re.search(r"home|accueil|menu|more|plus", norm(
+                f"{o.get('label')} {o.get('current')} {o.get('item')}"))]
+            done = 0
+            for o, pid in zip(replace, ours):
+                et = {**tgt, "element": o["element"]}
+                ok, _ = await self.gb.call("myapp_change", {**self.app, "target": et, "changes": [
+                    {"intent": "link", "value": {"page": pid}}]})
+                if ok:
+                    await self.gb.call("myapp_change", {**self.app, "target": et, "changes": [
+                        {"intent": "texts", "item": "title", "value": plain(pages[pid].get("name"))[:18]}]})
+                done += ok
+            self.step("barre d'onglets", done > 0, f"{done} onglet(s) vers nos rubriques ({part})" if done
+                      else "onglets non modifiables (voir mcp_debug.json)")
+            return
+        self.step("barre d'onglets", False, "réglages des onglets introuvables : rubriques accessibles via Menu et le héros")
+
     async def home_title(self, data: Any) -> None:
         """Titre de la barre du haut de l'accueil (sinon il garde le nom du modèle, ex. « app generateur »)."""
         home = next((p for p in pages_of(data) if str(p.get("type")) == "home"), None)
@@ -980,6 +1042,7 @@ class McpPublisher:
         if not ok:
             return
         await self.home_title(data)
+        await self.tab_bar(data)
         blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]
                   if isinstance(b, dict)]
         pages = {str(p.get("id")): p for p in pages_of(data)}
@@ -1062,12 +1125,17 @@ class McpPublisher:
                   "contact": ("Contacter", "Contact"), "videos": ("Regarder", "Vidéos"), "events": ("Voir les dates", "Agenda"),
                   "articles": ("Lire", "Actualités"), "about_page": ("Découvrir", "À propos")}
         why = {s.title: (s.why or s.description) for s in self.plan.sections}
+        # rubriques métier d'abord (tarifs, planning, essai…) : ce sont elles qu'on veut voir sans ouvrir le menu
+        core_titles = {norm(x.title) for x in self.plan.sections if x.id.split("-")[0] in CORE_IDS}
+        ours_pages = sorted(((pid, pg) for pid, pg in pages.items() if pid in self.used_ids),
+                            key=lambda x: (norm(x[1].get("name")) not in core_titles,
+                                           str(x[1].get("type")) not in labels))
         k = 1
-        for pid, pg in pages.items():
-            if pid not in self.used_ids or str(pg.get("type")) not in labels or len(slides) >= len(ids):
-                continue
-            btn, _ = labels[str(pg.get("type"))]
-            slides.append({"title": pg.get("name") or labels[str(pg.get("type"))][1], "description": why.get(pg.get("name"), ""),
+        for pid, pg in ours_pages:
+            if len(slides) >= len(ids):
+                break
+            btn, default_title = labels.get(str(pg.get("type")), ("Voir", pg.get("name") or ""))
+            slides.append({"title": pg.get("name") or default_title, "description": why.get(pg.get("name"), ""),
                            "button": btn, "link": {"page": pid}, "image": imgs[k % len(imgs)] if imgs else None})
             k += 1
         done = 0

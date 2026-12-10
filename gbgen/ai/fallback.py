@@ -181,7 +181,11 @@ def _good_image(a, name: str) -> bool:
     """Écarte les images d'autres personnes / lieux (pages-annuaires) et les visuels génériques."""
     u = (a.url or "").lower()
     if any(w in u for w in ("og-default", "apple-touch-icon", "favicon", "/icons/", "logo-default", "placeholder",
-                            "illustration", "clipart", "picto", "sprite", "avatar", "icon-", "-icon", "vector", ".svg")):
+                            "illustration", "clipart", "picto", "sprite", "avatar", "icon-", "-icon", "vector", ".svg",
+                            "app-store", "appstore", "google-play", "googleplay", "badge", "banner", "bandeau",
+                            "download", "telecharg")):
+        return False
+    if re.search(r"app ?store|google ?play|t[ée]l[ée]charg|disponible sur|logo|badge", a.alt or "", re.I):
         return False
     if re.search(r"[\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF]", a.alt or ""):
         return False
