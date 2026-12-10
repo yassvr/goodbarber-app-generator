@@ -1,7 +1,7 @@
-"""Static phone-mockup preview of the plan (one HTML file, no JS framework).
+"""Aperçu statique du plan en maquette de téléphone (un seul fichier HTML, sans framework JS).
 
-Useful for the demo even before GoodBarber is wired, and front-agnostic:
-any UI can embed it in an iframe (GET /runs/<id>/preview).
+Utile pour la démo avant même que GoodBarber soit branché, et indépendant du front :
+n'importe quelle interface peut l'intégrer dans une iframe (GET /runs/<id>/preview).
 """
 from __future__ import annotations
 

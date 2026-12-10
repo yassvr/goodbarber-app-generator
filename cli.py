@@ -1,4 +1,4 @@
-"""Run the whole pipeline from the terminal.
+"""Lance tout le pipeline depuis le terminal.
 
   python cli.py "Nom" --url https://exemple.fr --desc "..." --city Ajaccio [--ref URL ...] [--fresh] [--no-publish]
 """

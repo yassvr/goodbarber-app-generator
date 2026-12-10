@@ -9,4 +9,4 @@ colorthief>=0.2.1
 pillow>=10
 python-dotenv>=1.0
 pytest>=8
-# optional, JS-heavy sites: pip install playwright && playwright install chromium
+# optionnel, pour les sites très JS : pip install playwright && playwright install chromium

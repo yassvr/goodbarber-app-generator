@@ -1,12 +1,12 @@
-"""FastAPI backend. Any front (Streamlit, React, plain HTML) talks to this.
+"""Backend FastAPI. N'importe quel front (Streamlit, React, HTML simple) s'y connecte.
 
   uvicorn api:app --reload
 
-POST /runs                      -> start a run, returns {run_id}
-GET  /runs/{id}/events          -> Server-Sent Events: live log lines, then "done"
+POST /runs                      -> démarre une exécution, renvoie {run_id}
+GET  /runs/{id}/events          -> Server-Sent Events : lignes de log en direct, puis "done"
 GET  /runs/{id}                 -> app_plan.json
-GET  /runs/{id}/preview         -> phone mockup HTML
-GET  /feeds/{id}/{section}.xml  -> RSS feed for a GoodBarber RSS section
+GET  /runs/{id}/preview         -> maquette téléphone en HTML
+GET  /feeds/{id}/{section}.xml  -> flux RSS pour une section RSS GoodBarber
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ app = FastAPI(title="GoodBarber App Generator")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 LOGS: dict[str, list[str]] = {}
-DONE: dict[str, Optional[str]] = {}  # run_id -> None while running, "ok" or error message
+DONE: dict[str, Optional[str]] = {}  # run_id -> None pendant l'exécution, "ok" ou message d'erreur
 
 
 class RunRequest(BusinessInput):
@@ -45,7 +45,7 @@ def start_run(req: RunRequest):
         try:
             pipeline.run(inp, log=LOGS[rid].append, fresh=req.fresh, run_id=rid)
             DONE[rid] = "ok"
-        except Exception as e:  # surface errors to the UI
+        except Exception as e:  # remonte les erreurs à l'interface
             LOGS[rid].append(f"✖ Erreur: {e!r}")
             DONE[rid] = repr(e)
 

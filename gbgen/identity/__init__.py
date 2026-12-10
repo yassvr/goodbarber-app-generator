@@ -1,6 +1,6 @@
-"""Stage 2: visual identity. Finds colors from the logo/site, or proposes some per category.
+"""Étape 2 : identité visuelle. Trouve les couleurs à partir du logo/site, ou en propose selon la catégorie.
 
-Owner: role D (identity + demo).
+Responsable : rôle D (identité + démo).
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import httpx
 from .. import config
 from ..models import Evidence, VisualIdentity
 
-# Fallback palettes per category (primary, secondary, accent) + fonts
+# Palettes de secours par catégorie (primaire, secondaire, accent) + polices
 CATEGORY_STYLES = {
     "restaurant": ("#B23A48", "#2D1E2F", "#F4A259", "Playfair Display", "Lato"),
     "cafe": ("#6F4E37", "#2B1D14", "#E3B23C", "Playfair Display", "Lato"),
@@ -89,7 +89,7 @@ def build_identity(ev: Evidence, category: str = "default", log=lambda *_: None)
         log(f"  logo palette: {logo_colors}")
     site = [c if len(c) == 7 else rgb_to_hex(hex_to_rgb(c)) for c in ev.site_colors]
     candidates = [c.upper() for c in logo_colors + site if not is_neutral(c)]
-    # dedupe keeping order
+    # dédoublonne en gardant l'ordre
     seen, cands = set(), []
     for c in candidates:
         if c not in seen:
@@ -101,7 +101,7 @@ def build_identity(ev: Evidence, category: str = "default", log=lambda *_: None)
     accent = next((c for c in cands[1:] if contrast(c, primary) > 1.8), style[2])
     secondary = darken(primary, 0.45)
     text = "#111111"
-    # make sure the primary works as a nav bar with white text
+    # vérifie que la couleur primaire fonctionne comme barre de navigation avec texte blanc
     if contrast(primary, "#FFFFFF") < 3:
         primary = darken(primary, 0.75)
     return VisualIdentity(

@@ -1,7 +1,7 @@
-"""French open data: recherche-entreprises.api.gouv.fr (SIRENE, free, no key).
+"""Données ouvertes françaises : recherche-entreprises.api.gouv.fr (SIRENE, gratuit, sans clé).
 
-Gives legal name, NAF activity code, address, creation date, headcount, GPS.
-Owner: role A (sources).
+Fournit raison sociale, code d'activité NAF, adresse, date de création, effectif, GPS.
+Responsable : rôle A (sources).
 """
 from __future__ import annotations
 

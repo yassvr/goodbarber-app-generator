@@ -1,7 +1,7 @@
-"""Website crawler: home page + the most useful internal pages.
+"""Explorateur de site web : page d'accueil + les pages internes les plus utiles.
 
-Extracts: clean text, images, logo, socials, contact info, theme colors, JSON-LD.
-Owner: role A (sources).
+Extrait : texte nettoyé, images, logo, réseaux sociaux, coordonnées, couleurs du thème, JSON-LD.
+Responsable : rôle A (sources).
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ SOCIAL_HOSTS = {
     "pinterest.": "pinterest",
     "tripadvisor.": "tripadvisor",
 }
-# Internal pages worth visiting, by keyword in URL or link text (FR + EN)
+# Pages internes à visiter, par mot-clé dans l'URL ou le texte du lien (FR + EN)
 PRIORITY_WORDS = [
     "about", "a-propos", "qui-sommes", "histoire", "presentation", "equipe",
     "contact", "acces", "horaires",
@@ -57,7 +57,7 @@ def fetch_html(url: str, client: Optional[httpx.Client] = None) -> Optional[str]
         if r.status_code >= 400 or "html" not in r.headers.get("content-type", "html"):
             return None
         html = r.text
-        # JS-only sites: almost no text -> try Playwright if installed
+        # Sites 100 % JS : presque pas de texte -> essaie Playwright s'il est installé
         if len(BeautifulSoup(html, "html.parser").get_text(strip=True)) < 200:
             html = _fetch_with_playwright(url) or html
         return html
@@ -98,7 +98,7 @@ def _same_site(a: str, b: str) -> bool:
 
 
 def parse_page(url: str, html: str, ev: Evidence) -> tuple[Source, list[str]]:
-    """Parse one page into a Source and enrich Evidence. Returns (source, internal_links)."""
+    """Analyse une page en Source et enrichit Evidence. Renvoie (source, liens_internes)."""
     soup = BeautifulSoup(html, "html.parser")
     title = (soup.title.string or "").strip() if soup.title else ""
     meta = {}
@@ -107,7 +107,7 @@ def parse_page(url: str, html: str, ev: Evidence) -> tuple[Source, list[str]]:
         if k and m.get("content"):
             meta[k.lower()] = m["content"].strip()
 
-    # JSON-LD (often has address, opening hours, logo, sameAs socials)
+    # JSON-LD (contient souvent adresse, horaires, logo, réseaux sociaux via sameAs)
     jsonld = []
     for s in soup.find_all("script", type="application/ld+json"):
         try:
@@ -115,7 +115,7 @@ def parse_page(url: str, html: str, ev: Evidence) -> tuple[Source, list[str]]:
         except Exception:
             pass
 
-    # Theme color + CSS colors
+    # Couleur du thème + couleurs CSS
     if meta.get("theme-color"):
         ev.site_colors.append(meta["theme-color"])
     css_text = " ".join(s.get_text() for s in soup.find_all("style"))
@@ -147,7 +147,7 @@ def parse_page(url: str, html: str, ev: Evidence) -> tuple[Source, list[str]]:
             continue
         ev.images.append(Asset(url=urljoin(url, src), alt=img.get("alt", ""), source_url=url))
 
-    # Links: socials + internal
+    # Liens : réseaux sociaux + internes
     internal = []
     for a in soup.find_all("a", href=True):
         href = urljoin(url, a["href"]).split("#")[0]
@@ -228,7 +228,7 @@ def crawl(url: str, ev: Evidence, max_pages: int = config.MAX_PAGES, log=lambda 
             for l in links:
                 if l not in seen and l not in queue:
                     queue.append(l)
-    # dedupe images
+    # dédoublonne les images
     uniq, seen_img = [], set()
     for a in ev.images:
         if a.url not in seen_img:

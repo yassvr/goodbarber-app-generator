@@ -12,7 +12,7 @@ export async function startRun(input: RunInput): Promise<string> {
   return (await r.json()).run_id;
 }
 
-/** Streams log lines; resolves with "ok" or the error string. */
+/** Diffuse les lignes de log ; se résout avec "ok" ou le message d'erreur. */
 export function streamRun(runId: string, onLine: (l: string) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const es = new EventSource(`${API_URL}/runs/${runId}/events`);

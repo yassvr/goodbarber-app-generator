@@ -1,4 +1,4 @@
-"""Thin LLM wrapper: ask for JSON matching a Pydantic model (forced tool call)."""
+"""Fine surcouche LLM : demande un JSON conforme à un modèle Pydantic (appel d'outil forcé)."""
 from __future__ import annotations
 
 import copy
@@ -16,7 +16,7 @@ def available() -> bool:
 
 
 def _inline_refs(schema: dict) -> dict:
-    """Resolve $ref/$defs so the tool schema is self-contained."""
+    """Résout $ref/$defs pour que le schéma de l'outil soit autonome."""
     defs = schema.pop("$defs", {})
 
     def walk(node):

@@ -1,7 +1,7 @@
-"""Per-run cache: every stage writes its output to runs/<run_id>/<stage>.json.
+"""Cache par exécution : chaque étape écrit sa sortie dans runs/<run_id>/<stage>.json.
 
-Re-running with the same run_id skips stages that already have output,
-so you can iterate on the AI prompt without re-scraping.
+Relancer avec le même run_id saute les étapes déjà produites,
+ce qui permet d'itérer sur le prompt IA sans tout re-scraper.
 """
 import hashlib
 import json

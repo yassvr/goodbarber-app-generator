@@ -1,18 +1,18 @@
-"""Stage 5: push the AppPlan into GoodBarber.
+"""Étape 5 : pousser l'AppPlan dans GoodBarber.
 
-Three adapters, picked automatically:
-- DryRunAdapter: no keys. Writes the plan, a back-office checklist and RSS feeds.
-- ApiAdapter: GOODBARBER_API_KEY + GOODBARBER_APP_ID set. Calls Builder/Content API.
-  !! Endpoint paths below are NOT verified yet (docs are JS-rendered). Role C must
-  confirm them at https://classic.goodbarber.dev/myappapi/v1/documentation/ and
-  https://classic.goodbarber.dev/publicapi/v1/documentation/ and fix ENDPOINTS.
-- Content can also go through the GoodBarber MCP server (mcp.goodbarber.dev/v2/mcp,
-  ~150 tools, OAuth with back-office API key) if the REST paths are a dead end.
+Trois adaptateurs, choisis automatiquement :
+- DryRunAdapter : sans clés. Écrit le plan, une checklist back-office et des flux RSS.
+- ApiAdapter : GOODBARBER_API_KEY + GOODBARBER_APP_ID définis. Appelle l'API Builder/Content.
+  !! Les chemins d'endpoints ci-dessous ne sont PAS encore vérifiés (doc rendue en JS). Le rôle C
+  doit les confirmer sur https://classic.goodbarber.dev/myappapi/v1/documentation/ et
+  https://classic.goodbarber.dev/publicapi/v1/documentation/ puis corriger ENDPOINTS.
+- Le contenu peut aussi passer par le serveur MCP GoodBarber (mcp.goodbarber.dev/v2/mcp,
+  ~150 outils, OAuth avec la clé API du back-office) si les chemins REST sont une impasse.
 
-Every adapter also produces RSS feeds per content section (served by api.py at
-/feeds/<run_id>/<section_id>.xml). GoodBarber can create an RSS section from a URL,
-which is a reliable fallback for content.
-Owner: role C (GoodBarber).
+Chaque adaptateur produit aussi des flux RSS par section de contenu (servis par api.py sur
+/feeds/<run_id>/<section_id>.xml). GoodBarber peut créer une section RSS à partir d'une URL,
+ce qui est une solution de secours fiable pour le contenu.
+Responsable : rôle C (GoodBarber).
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from .. import config
 from ..cache import run_dir
 from ..models import AppPlan, Section, SectionType
 
-# GoodBarber section type names we map to (back-office vocabulary)
+# Noms des types de section GoodBarber vers lesquels on mappe (vocabulaire du back-office)
 GB_SECTION = {
     SectionType.home: "Home",
     SectionType.article: "Article",
@@ -43,7 +43,7 @@ GB_SECTION = {
     SectionType.links: "Link / Web page",
 }
 
-# TODO(role C): verify every path against the docs.
+# TODO(rôle C) : vérifier chaque chemin dans la doc.
 ENDPOINTS = {
     "design": "/myapp/v1/apps/{app_id}/design/",
     "sections": "/myapp/v1/apps/{app_id}/sections/",
@@ -127,7 +127,7 @@ class ApiAdapter(DryRunAdapter):
     def __init__(self):
         self.base = config.GOODBARBER_API_BASE.rstrip("/")
         self.app_id = config.GOODBARBER_APP_ID
-        # TODO(role C): confirm auth header name in the docs
+        # TODO(rôle C) : confirmer le nom de l'en-tête d'auth dans la doc
         self.headers = {"token": config.GOODBARBER_API_KEY, "Authorization": f"Bearer {config.GOODBARBER_API_KEY}"}
 
     def _call(self, method: str, key: str, payload: dict, **kw) -> dict:
@@ -136,7 +136,7 @@ class ApiAdapter(DryRunAdapter):
         return {"ok": r.is_success, "status": r.status_code, "url": url, "body": r.text[:300]}
 
     def publish(self, plan: AppPlan, log=lambda *_: None) -> Result:
-        res = super().publish(plan, log)  # always keep local export as backup
+        res = super().publish(plan, log)  # garde toujours l'export local en secours
         steps = res["steps"]
         i = plan.identity
         out = self._call("PUT", "design", {"colors": {"primary": i.primary, "secondary": i.secondary, "accent": i.accent,

@@ -1,6 +1,6 @@
-"""No-API fallback: a reasonable app from the evidence alone, using simple rules.
+"""Solution de secours sans API : une app raisonnable à partir des seules données collectées, avec des règles simples.
 
-Keeps the demo alive if the LLM is down or keys are missing.
+Garde la démo fonctionnelle si le LLM est indisponible ou si les clés manquent.
 """
 from __future__ import annotations
 

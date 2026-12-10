@@ -1,7 +1,7 @@
-"""Web search: finds the website (if not given), socials, directories, press articles.
+"""Recherche web : trouve le site (s'il n'est pas fourni), les réseaux sociaux, annuaires, articles de presse.
 
-Works with Tavily, Serper or Brave, whichever key is set. No key -> returns [].
-Owner: role A (sources).
+Fonctionne avec Tavily, Serper ou Brave, selon la clé définie. Sans clé -> renvoie [].
+Responsable : rôle A (sources).
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def provider() -> str | None:
 
 
 def search(query: str, n: int = 8) -> list[dict]:
-    """Returns [{title, url, snippet}]"""
+    """Renvoie [{title, url, snippet}]"""
     p = provider()
     try:
         if p == "tavily":
@@ -66,7 +66,7 @@ def classify(url: str) -> SourceKind:
 
 
 def discover(name: str, city: str | None = None, log=lambda *_: None) -> list[Source]:
-    """Run a few targeted queries and return classified sources (snippets only)."""
+    """Lance quelques requêtes ciblées et renvoie des sources classées (extraits seulement)."""
     if not provider():
         log("  no search API key, skipping web search")
         return []
@@ -84,7 +84,7 @@ def discover(name: str, city: str | None = None, log=lambda *_: None) -> list[So
 
 
 def guess_website(results: list[Source], name: str) -> str | None:
-    """First result that is not a social/directory/press site."""
+    """Premier résultat qui n'est pas un réseau social, un annuaire ou un site de presse."""
     for s in results:
         if s.kind == SourceKind.search and s.url:
             return s.url

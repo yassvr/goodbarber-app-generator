@@ -1,4 +1,4 @@
-"""End-to-end offline test: local fixture site, no API keys, dry-run adapter.
+"""Test de bout en bout hors ligne : site de test local, sans clé d'API, adaptateur dry-run.
 
   pytest -q
 """

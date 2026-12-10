@@ -1,4 +1,4 @@
-"""Stage 1: gather evidence about the business from everything we can find."""
+"""Étape 1 : collecter des informations sur l'entreprise à partir de tout ce qu'on trouve."""
 from __future__ import annotations
 
 from ..models import BusinessInput, Evidence, Source, SourceKind
@@ -10,19 +10,19 @@ def gather(inp: BusinessInput, log=lambda *_: None) -> Evidence:
     if inp.description:
         ev.sources.append(Source(kind=SourceKind.user, title="Description fournie", text=inp.description))
 
-    # 1. web search (also used to find the website if missing)
+    # 1. recherche web (sert aussi à trouver le site s'il manque)
     log("Recherche web...")
     found = search.discover(inp.name, inp.city, log=log)
     url = inp.url or search.guess_website(found, inp.name)
 
-    # 2. website crawl
+    # 2. exploration du site web
     if url:
         log(f"Exploration du site {url}...")
         website.crawl(url, ev, log=log)
     else:
         log("Aucun site web trouvé")
 
-    # 3. user references (socials, articles...) - fetch each as a single page
+    # 3. références de l'utilisateur (réseaux, articles...) - chacune récupérée comme une page unique
     for ref in inp.references:
         log(f"Référence {ref}...")
         html = website.fetch_html(ref)
@@ -40,7 +40,7 @@ def gather(inp: BusinessInput, log=lambda *_: None) -> Evidence:
                 if host in s.url:
                     ev.socials.setdefault(net, s.url)
 
-    # 4. open data
+    # 4. données ouvertes
     log("Données ouvertes (SIRENE)...")
     ev.sources.extend(opendata.lookup(inp.name, inp.city, log=log))
     for s in ev.sources:

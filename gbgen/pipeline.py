@@ -1,7 +1,7 @@
-"""Orchestrator: input -> evidence -> analysis -> identity -> sections -> GoodBarber.
+"""Orchestrateur : entrée -> données -> analyse -> identité -> sections -> GoodBarber.
 
-Each stage is cached in runs/<run_id>/<stage>.json. `log` receives human-readable
-progress lines (streamed to the UI).
+Chaque étape est mise en cache dans runs/<run_id>/<stage>.json. `log` reçoit des lignes
+de progression lisibles (diffusées en direct à l'interface).
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         kinds[s.kind.value] = kinds.get(s.kind.value, 0) + 1
     log(f"   → {len(ev.sources)} sources {kinds}, {len(ev.images)} images, réseaux: {list(ev.socials)}")
 
-    # 2. Analysis
+    # 2. Analyse
     if (c := cache.load(rid, "analysis")) is not None:
         an = Analysis.model_validate(c)
         log("2/5 Analyse (cache)")
@@ -49,7 +49,7 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         cache.save(rid, "analysis", an.model_dump())
     log(f"   → {an.profile.category} | publics: {[a.name for a in an.profile.audiences]}")
 
-    # 3. Identity
+    # 3. Identité
     log("3/5 Identité visuelle")
     ident = build_identity(ev, an.category_key, log=log)
     if an.font_heading:
@@ -61,7 +61,7 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     cache.save(rid, "identity", ident.model_dump())
     log(f"   → {ident.found_or_proposed}: {ident.primary} / {ident.accent}")
 
-    # 4. Sections + content
+    # 4. Sections + contenu
     if (c := cache.load(rid, "sections")) is not None:
         sections = [Section.model_validate(x) for x in c]
         log("4/5 Sections (cache)")

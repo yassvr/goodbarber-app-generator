@@ -1,7 +1,7 @@
-"""The central contract: everything flows into AppPlan (app_plan.json).
+"""Le contrat central : tout aboutit dans AppPlan (app_plan.json).
 
-Each team member owns one stage but they all agree on these models.
-Change them together, not alone.
+Chaque membre de l'équipe gère une étape, mais tous s'accordent sur ces modèles.
+Modifiez-les ensemble, pas seul.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, HttpUrl
 
 
-# ---------- Input ----------
+# ---------- Entrée ----------
 class BusinessInput(BaseModel):
     name: str
     description: str = ""
@@ -36,8 +36,8 @@ class Source(BaseModel):
     kind: SourceKind
     url: Optional[str] = None
     title: str = ""
-    text: str = ""  # cleaned text, truncated
-    data: dict = Field(default_factory=dict)  # structured extras (sirene fields, og tags, ...)
+    text: str = ""  # texte nettoyé, tronqué
+    data: dict = Field(default_factory=dict)  # données structurées en plus (champs SIRENE, balises og, ...)
 
 
 class Asset(BaseModel):
@@ -48,16 +48,16 @@ class Asset(BaseModel):
 
 
 class Evidence(BaseModel):
-    """Raw material gathered by the sources stage."""
+    """Matière brute collectée par l'étape des sources."""
     sources: list[Source] = Field(default_factory=list)
     images: list[Asset] = Field(default_factory=list)
     logo_url: Optional[str] = None
-    socials: dict[str, str] = Field(default_factory=dict)  # network -> url
-    contact: dict[str, str] = Field(default_factory=dict)  # phone, email, address
-    site_colors: list[str] = Field(default_factory=list)  # hex from CSS/theme-color
+    socials: dict[str, str] = Field(default_factory=dict)  # réseau -> url
+    contact: dict[str, str] = Field(default_factory=dict)  # téléphone, email, adresse
+    site_colors: list[str] = Field(default_factory=list)  # hexa issus du CSS/theme-color
 
 
-# ---------- Understanding ----------
+# ---------- Compréhension ----------
 class Audience(BaseModel):
     name: str
     needs: list[str] = Field(default_factory=list)
@@ -65,7 +65,7 @@ class Audience(BaseModel):
 
 class BusinessProfile(BaseModel):
     summary: str
-    category: str  # e.g. restaurant, association, shop, media, tourism, sport club
+    category: str  # ex. restaurant, association, commerce, média, tourisme, club de sport
     activities: list[str] = Field(default_factory=list)
     audiences: list[Audience] = Field(default_factory=list)
     tone: str = "friendly"
@@ -73,7 +73,7 @@ class BusinessProfile(BaseModel):
     key_facts: list[str] = Field(default_factory=list)
 
 
-# ---------- Identity ----------
+# ---------- Identité ----------
 class VisualIdentity(BaseModel):
     primary: str = "#1F6FEB"
     secondary: str = "#0B1F33"
@@ -84,29 +84,29 @@ class VisualIdentity(BaseModel):
     font_body: str = "Open Sans"
     logo_url: Optional[str] = None
     icon_style: str = "rounded"
-    template_hint: str = ""  # which GoodBarber template/style fits
+    template_hint: str = ""  # quel template/style GoodBarber convient
     rationale: str = ""
-    found_or_proposed: str = "proposed"  # found | proposed | mixed
+    found_or_proposed: str = "proposed"  # trouvé (found) | proposé (proposed) | mixte (mixed)
 
 
-# ---------- App structure ----------
+# ---------- Structure de l'app ----------
 class SectionType(str, Enum):
     home = "home"
-    article = "article"  # news/blog list
-    custom_page = "custom_page"  # static page (about, services)
+    article = "article"  # liste d'actus/blog
+    custom_page = "custom_page"  # page statique (à propos, services)
     gallery = "gallery"
     events = "events"
-    maps = "maps"  # places / locations
-    contact = "contact"  # form / click-to-call
+    maps = "maps"  # lieux / emplacements
+    contact = "contact"  # formulaire / appel en un clic
     video = "video"
-    social = "social"  # social feed links
-    catalog = "catalog"  # menu, products
+    social = "social"  # liens vers les réseaux sociaux
+    catalog = "catalog"  # carte, produits
     links = "links"
 
 
 class ContentItem(BaseModel):
     title: str
-    body: str = ""  # markdown/html allowed
+    body: str = ""  # markdown/html autorisé
     summary: str = ""
     image_url: Optional[str] = None
     link: Optional[str] = None
@@ -115,8 +115,8 @@ class ContentItem(BaseModel):
     lat: Optional[float] = None
     lng: Optional[float] = None
     price: Optional[str] = None
-    source_url: Optional[str] = None  # provenance, important for the jury
-    generated: bool = False  # True if written by AI and not found online
+    source_url: Optional[str] = None  # provenance, important pour le jury
+    generated: bool = False  # True si rédigé par l'IA et non trouvé en ligne
 
 
 class Section(BaseModel):
@@ -126,7 +126,7 @@ class Section(BaseModel):
     icon: str = ""
     description: str = ""
     items: list[ContentItem] = Field(default_factory=list)
-    why: str = ""  # justification shown in the demo
+    why: str = ""  # justification affichée dans la démo
 
 
 class AppPlan(BaseModel):

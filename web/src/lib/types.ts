@@ -1,4 +1,4 @@
-// Mirrors gbgen/models.py (keep in sync)
+// Reflet de gbgen/models.py (à garder synchronisé)
 export type SectionType =
   | "home" | "article" | "custom_page" | "gallery" | "events" | "maps"
   | "contact" | "video" | "social" | "catalog" | "links";

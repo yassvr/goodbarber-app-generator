@@ -1,8 +1,8 @@
-"""Stage 3+4: understand the business, then design the app (sections + content).
+"""Étapes 3+4 : comprendre l'entreprise, puis concevoir l'app (sections + contenu).
 
-Uses the LLM when ANTHROPIC_API_KEY is set, otherwise a heuristic fallback
-so the pipeline always runs end-to-end.
-Owner: role B (AI analysis + content).
+Utilise le LLM quand ANTHROPIC_API_KEY est défini, sinon une solution de secours
+heuristique, pour que le pipeline tourne toujours de bout en bout.
+Responsable : rôle B (analyse IA + contenu).
 """
 from __future__ import annotations
 

@@ -68,7 +68,7 @@ export default function Home() {
       </header>
 
       <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
-        {/* Left: input + live steps */}
+        {/* Gauche : saisie + étapes en direct */}
         <div className="space-y-6">
           <form onSubmit={onSubmit} className="space-y-3 rounded-2xl bg-white p-5 shadow-sm">
             <Field label="Nom de l'entreprise *">
@@ -115,7 +115,7 @@ export default function Home() {
           {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         </div>
 
-        {/* Right: result */}
+        {/* Droite : résultat */}
         <div>
           {!plan && !running && (
             <div className="flex h-full min-h-96 items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 text-slate-400">
