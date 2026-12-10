@@ -41,7 +41,9 @@ PAGE_TYPE = {
     SectionType.maps: "map",
     SectionType.contact: "contact",
     SectionType.video: "videos",
-    SectionType.links: "web_page",
+    # « web_page cannot be added from the assistant yet » : les liens deviennent une page À propos
+    # (un bloc par lien, avec son adresse cliquable)
+    SectionType.links: "about_page",
     SectionType.social: None,  # une page lien par réseau social, voir SOCIAL_PAGE
     SectionType.home: None,  # la home existe déjà dans toute app
 }
@@ -734,7 +736,9 @@ class McpPublisher:
                 if usable_image(it.image_url):
                     blocks.append({"kind": "photo", "image": it.image_url})
                 title = self.plan.app_name if ("|" in it.title or len(it.title) > 60) else it.title
-                blocks.append({"kind": "text", "text": f"<h2>{html.escape(title)}</h2>{body_html(it)}"})
+                link = (f'<p><a href="{html.escape(it.link)}">{html.escape(it.link if s.type == SectionType.links else "En savoir plus")}</a></p>'
+                        if it.link and it.link.startswith("http") else "")
+                blocks.append({"kind": "text", "text": f"<h2>{html.escape(title)}</h2>{body_html(it)}{link}"})
                 self.count(it)
             if pid:
                 # on remplace le contenu laissé par un run précédent au lieu de l'empiler

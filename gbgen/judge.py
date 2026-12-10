@@ -236,6 +236,8 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
         f"fond {ident.get('background')}, polices {ident.get('font_heading')}/{ident.get('font_body')}, "
         f"logo {'oui' if ident.get('logo_url') else 'non'}.",
     ]
+    small = budget < 15000  # Groq gratuit : dossier compact
+    nbody, nsum = (180, 120) if small else (400, 200)
     for i, s in enumerate(p.get("sections", []), 1):
         plan_lines.append(f"\n## S{i} : {s.get('title')} [{s.get('type')}] ({len(s.get('items', []))} éléments)"
                           + (f" | pourquoi : {_cut(s.get('why', ''), 150)}" if s.get("why") else ""))
@@ -248,35 +250,37 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
                 f"src={it['source_url']}" if it.get("source_url") else ""] if x)
             line = f"- S{i}.{k} [{tag}] titre: {_cut(it.get('title', ''), 120)} | {meta}"
             if it.get("summary"):
-                line += f"\n  résumé: {_cut(it['summary'], 200)}"
+                line += f"\n  résumé: {_cut(it['summary'], nsum)}"
             if it.get("body"):
-                line += f"\n  texte: {_cut(it['body'], 400)}"
+                line += f"\n  texte: {_cut(it['body'], nbody)}"
             plan_lines.append(line)
     if p.get("warnings"):
         plan_lines.append("Avertissements du générateur : " + "; ".join(p["warnings"]))
     plan_txt = "\n".join(plan_lines)
-    if len(plan_txt) > budget * 0.6:
-        plan_txt = plan_txt[: int(budget * 0.6)] + "\n…(plan tronqué)"
+    # le plan a au plus 55 % de la place : les sources (au moins 30 %) ne sont jamais vidées
+    fixed = len(consigne) + len("\n".join(head)) + 300
+    plan_room = max(2000, int((budget - fixed) * 0.6))
+    if len(plan_txt) > plan_room:
+        plan_txt = plan_txt[:plan_room] + "\n…(plan tronqué)"
 
-    # sources en dernier : si un service gratuit refuse une requête trop grosse, c'est la fin qu'on coupe
-    src_lines = ["\n# SOURCES COLLECTÉES (seule vérité de référence)"]
+    # sources en dernier, entre repères : si un service gratuit refuse une requête trop grosse,
+    # llm.fit_prompt raccourcit chaque source (titre, adresse et début gardés) sans toucher au plan
+    src_lines = [llm.SRC_START.strip() + " collectées (seule vérité de référence)"]
     if evidence:
         if evidence.get("contact"):
             src_lines.append("Contact trouvé : " + "; ".join(f"{k}={v}" for k, v in evidence["contact"].items()))
         if evidence.get("socials"):
             src_lines.append("Réseaux trouvés : " + ", ".join(evidence["socials"].values()))
-        room = budget - len(consigne) - len("\n".join(head)) - len(plan_txt) - 200
-        srcs = [s for s in evidence.get("sources", []) if s.get("text") or s.get("title")][:15]
-        per = max(300, room // max(1, len(srcs)))
+        srcs = [s for s in evidence.get("sources", []) if s.get("text") or s.get("title")][:12]
+        room = max(1500, budget - fixed - len(plan_txt) - sum(len(x) for x in src_lines))
+        per = max(150, room // max(1, len(srcs)) - 140)  # 140 : kind, adresse et titre
         for s in srcs:
-            chunk = f"- [{s.get('kind')}] {s.get('url') or ''} | {_cut(s.get('title', ''), 100)}\n  {_cut(s.get('text', ''), per)}"
-            if room - len(chunk) < 0:
-                break
-            room -= len(chunk)
-            src_lines.append(chunk)
-    else:
-        src_lines.append("(sources indisponibles : juger la fidélité avec prudence)")
-    return consigne + "\n".join(head) + "\n" + plan_txt + "\n" + "\n".join(src_lines)
+            src_lines.append(f"## [{s.get('kind')}] {s.get('url') or ''} | {_cut(s.get('title', ''), 90)}\n"
+                             f"{_cut(s.get('text', ''), per)}")
+    if len(src_lines) <= 1 + bool(evidence and evidence.get("contact")) + bool(evidence and evidence.get("socials")):
+        src_lines.append("(aucune source fournie : juger la fidélité avec prudence, sans pénaliser l'absence de dossier)")
+    src_lines.append(llm.SRC_END.strip())
+    return consigne + "\n".join(head) + "\n" + plan_txt + "\n\n" + "\n".join(src_lines)
 
 
 # ---------- Appel d'un juge ----------
@@ -490,10 +494,15 @@ def evaluate(plan: dict, evidence: dict | None, only: list[str] | None = None, l
     ready = [j for j in judges if j["available"]]
     if not ready:
         raise RuntimeError("Aucun juge disponible : ajoutez GOOGLE_API_KEY, GROQ_API_KEY ou MISTRAL_API_KEY dans .env")
-    dossier = build_dossier(plan, evidence)
+    def dossier_for(j: dict) -> str:
+        """Dossier à la taille du juge : compact pour Groq gratuit (limite de jetons par minute)."""
+        budget = config.JUDGE_MAX_CHARS
+        if j["provider"] == "groq":
+            budget = min(budget, llm.prompt_chars(Verdict, SYSTEM, j["model"], 3500))
+        return build_dossier(plan, evidence, budget)
 
     def go(j: dict) -> dict:
-        r = _one(j, dossier)
+        r = _one(j, dossier_for(j))
         log(f"  {'✓' if r['ok'] else '✕'} {j['label']} ({r['seconds']} s)"
             + (f" : {r['verdict']}" if r["ok"] else f" : {r['error']}"))
         return r
