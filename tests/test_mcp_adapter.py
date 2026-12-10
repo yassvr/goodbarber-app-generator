@@ -86,7 +86,10 @@ def test_publish_with_fake_server():
     assert pub.preview_url == "https://preview.goodbarber.example/abc"
     hidden = [c[1]["target"] for c in gb.calls if c[0] == "myapp_change"
               and c[1]["changes"][0]["intent"] == "visibility"]
-    assert {"scope": "page", "page": "2"} in hidden and {"scope": "home_block", "item": "9"} in hidden
+    removed = [c[1]["target"] for c in gb.calls if c[0] == "myapp_remove"]
+    assert {"scope": "page", "page": "2"} in hidden
+    # bloc d'accueil du modèle supprimé (un bloc masqué compte encore dans la limite de 20)
+    assert {"scope": "home_block", "item": "9"} in removed or {"scope": "home_block", "item": "9"} in hidden
     assert all(t.get("page") != "3" for t in hidden)
     assert pub.stats["skipped"] == 2 and "myapp_get_preview" in names
 
