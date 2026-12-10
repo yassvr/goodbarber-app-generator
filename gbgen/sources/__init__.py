@@ -25,9 +25,37 @@ def _as_url(ans: Optional[str]) -> Optional[str]:
     return None
 
 
-def _pick_site(inp: BusinessInput, found: list[Source], log, ask: Ask) -> Optional[str]:
+def _resolve(ans: Optional[str], cands: list[dict], opts: list[str], inp: BusinessInput, log,
+             pool: Optional[list[dict]] = None) -> tuple[str, Optional[str]]:
+    """Interprète la réponse de l'utilisateur : ("url", adresse) | ("none", None) | ("search", indice) | ("keep", None)."""
+    from .location import find_city
+    a = (ans or "").strip()
+    if not a:
+        return "keep", None
+    if _as_url(a) and a not in opts:
+        return "url", _as_url(a)
+    if a in opts:
+        return ("none", None) if a.startswith(("Aucun", "Non")) else ("url", cands[opts.index(a)]["url"]) \
+            if opts.index(a) < len(cands) else ("keep", None)
+    if re.match(r"^(oui|yes|c'est (ça|ca)|ok)\b", search._ascii(a)):
+        return "keep", None
+    # réponse libre (« c'est celui de corte en corse ») : ville + mots, puis le candidat qui y correspond le mieux
+    city = find_city(a)
+    if city and city != inp.city:
+        inp.city = city
+        log(f"  📍 ville précisée : {city}")
+    toks = [t for t in search._tokens(a) if t not in {"celui", "celle", "cest", "est", "pas", "non", "oui", "bien", "site"}]
+    scored = sorted(((sum(t in c["blob"] for t in toks), c) for c in (pool or cands) if not search.is_foreign(c["url"], c["blob"])
+                     or not inp.city), key=lambda x: -x[0])
+    if scored and scored[0][0] > 0:
+        return "url", scored[0][1]["url"]
+    return "search", a
+
+
+def _pick_site(inp: BusinessInput, found: list[Source], log, ask: Ask, depth: int = 0) -> Optional[str]:
     """Choisit le site officiel parmi les résultats : nom proche du domaine, bonne ville, pas d'homonyme étranger.
-    En cas de doute (orthographe différente, plusieurs candidats), pose la question à l'utilisateur."""
+    En cas de doute (orthographe différente, ville absente, plusieurs candidats), pose la question à l'utilisateur,
+    et une réponse libre sert d'indice (nouvelle recherche si besoin)."""
     city_toks = search._tokens(inp.city or "")
     cands: dict[str, dict] = {}
     for s in found:
@@ -37,43 +65,61 @@ def _pick_site(inp: BusinessInput, found: list[Source], log, ask: Ask) -> Option
         if sim < 0.75:
             continue
         host = urlparse(s.url).hostname or ""
-        c = cands.setdefault(host, {"url": s.url, "sim": sim, "city": False, "foreign": False, "title": s.title})
+        c = cands.setdefault(host, {"url": s.url, "sim": sim, "city": False, "foreign": False, "title": s.title, "blob": ""})
         blob = search._ascii(f"{s.url} {s.title} {s.text}")
+        c["blob"] += " " + blob
         if city_toks and any(t in blob for t in city_toks):
             c["city"] = True
             if not any(t in search._ascii(c["url"]) for t in city_toks) and any(t in search._ascii(s.url) for t in city_toks):
                 c["url"] = s.url  # page de la ville d'un réseau (…/corte/)
         c["foreign"] = c["foreign"] or (bool(inp.city) and search.is_foreign(s.url, s.text))
-    ranked = sorted(cands.values(), key=lambda c: (not c["foreign"], c["city"], c["sim"]), reverse=True)
-    ranked = [c for c in ranked if not c["foreign"]] or ([] if inp.city else ranked)
     for c in cands.values():
         if c["foreign"]:
             log(f"  ✕ homonyme écarté (hors de France) : {c['url']}")
+    ranked = sorted([c for c in cands.values() if not c["foreign"]], key=lambda c: (c["city"], c["sim"]), reverse=True)
     if not ranked:
         return None
     best = ranked[0]
+    for c in ranked:  # on part de l'accueil du site, sauf page propre à la ville (réseau / chaîne)
+        u = urlparse(c["url"])
+        if not (city_toks and any(t in search._ascii(u.path) for t in city_toks)):
+            c["url"] = f"{u.scheme}://{u.hostname}/"
     host = urlparse(best["url"]).hostname or best["url"]
-    # plusieurs sites plausibles que la ville ne départage pas : on demande
-    close = [c for c in ranked[1:4] if c["sim"] >= best["sim"] - 0.05 and c["city"] == best["city"]]
-    if close and not best["city"]:
-        opts = [urlparse(c["url"]).hostname or c["url"] for c in [best, *close]]
-        ans = ask(f"J'ai trouvé plusieurs sites pour « {inp.name} ». Lequel est le bon ?", opts + ["Aucun de ceux-là"])
-        if _as_url(ans) and ans not in opts:
-            return _as_url(ans)
-        if ans and ans in opts:
-            return next(c["url"] for c in [best, *close] if (urlparse(c["url"]).hostname or c["url"]) == ans)
-        if ans == "Aucun de ceux-là":
+    import difflib
+    parts = [p.strip() for p in re.split(r"\s[|\-–:]\s", best["title"] or "") if p.strip()] or [host]
+    label = max(parts, key=lambda p: difflib.SequenceMatcher(None, search._ascii(p), search._ascii(inp.name)).ratio())[:60]
+
+    def handle(ans: Optional[str], shown: list[dict], opts: list[str]) -> Optional[str]:
+        kind, val = _resolve(ans, shown, opts, inp, log, ranked)
+        if kind == "url":
+            return val
+        if kind == "none":
             return None
+        if kind == "search" and depth == 0:  # nouvel indice : on relance une recherche ciblée
+            log(f"  ↻ nouvelle recherche : {inp.name} {val}")
+            more = [Source(kind=search.classify(r["url"]), url=r["url"], title=r["title"], text=r["snippet"][:800])
+                    for r in search.search(f"{inp.name} {val}")]
+            return _pick_site(inp, more + found, log, ask, depth + 1)
+        return best["url"]
+
+    if inp.city and not best["city"]:
+        # aucune page ne cite la ville : on ne devine pas
+        shown = ranked[:3]
+        opts = [urlparse(c["url"]).hostname or c["url"] for c in shown]
+        return handle(ask(f"Je ne trouve pas de site de « {inp.name} » qui parle de {inp.city}. Est-ce l'un de ceux-ci ?",
+                          opts + ["Aucun de ceux-là"]), shown, opts + ["Aucun de ceux-là"])
+    close = [c for c in ranked[1:4] if c["sim"] >= 0.85 and c["city"] == best["city"]]
+    if close and not best["city"]:  # plusieurs sites plausibles que la ville ne départage pas
+        shown = [best, *close]
+        opts = [urlparse(c["url"]).hostname or c["url"] for c in shown]
+        return handle(ask(f"J'ai trouvé plusieurs sites pour « {inp.name} ». Lequel est le bon ?", opts + ["Aucun de ceux-là"]),
+                      shown, opts + ["Aucun de ceux-là"])
     if best["sim"] < 1.0:  # orthographe proche mais différente : « vita liberta » -> vitaliberte.fr
-        label = (best["title"] or host).split("|")[0].split(" - ")[0].strip()[:60]
         log(f"  ❔ Vous vouliez dire « {label} » ({host}) ?")
         in_label = any(t in search._ascii(label) for t in city_toks)
-        ans = ask(f"Vous vouliez dire « {label} » ({host})" + (f" à {inp.city}" if inp.city and not in_label else "") + " ?",
-                  ["Oui, c'est ça", f"Non, je cherche bien « {inp.name} »"])
-        if _as_url(ans):
-            return _as_url(ans)
-        if ans and ans.startswith("Non"):
-            return None
+        opts = ["Oui, c'est ça", f"Non, je cherche bien « {inp.name} »"]
+        return handle(ask(f"Vous vouliez dire « {label} » ({host})" + (f" à {inp.city}" if inp.city and not in_label else "")
+                          + " ?", opts), [best], opts)
     return best["url"]
 
 
@@ -90,7 +136,10 @@ def gather(inp: BusinessInput, log=lambda *_: None, ask: Ask = _no_ask) -> Evide
         if len(kept) < len(found):
             log(f"  ✕ {len(found) - len(kept)} résultat(s) étranger(s) écarté(s)")
         found = kept
+    had_city = bool(inp.city)
     url = inp.url or _pick_site(inp, found, log, ask)
+    if inp.city and not had_city:  # ville apprise par la réponse de l'utilisateur : même filtre
+        found = [s for s in found if not search.is_foreign(s.url, f"{s.title} {s.text}")]
     if not url and search.provider():  # le site officiel n'est pas dans les résultats : on essaie nom.fr / nom.com
         for guess in search.official_guesses(inp.name):
             html = website.fetch_html(guess)

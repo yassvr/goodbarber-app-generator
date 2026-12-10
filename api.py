@@ -39,11 +39,12 @@ class RunRequest(BusinessInput):
 
 @app.post("/runs")
 def start_run(req: RunRequest):
-    rid = cache.make_run_id(req.name, req.url, req.app_type, req.references)
-    if rid in DONE and DONE[rid] is None:
-        return {"run_id": rid, "status": "already running"}
-    LOGS[rid], DONE[rid] = [], None
-    inp = BusinessInput(**req.model_dump(exclude={"fresh", "publish"}))
+    # ville tirée du nom / de la description, puis un identifiant par lancement :
+    # relancer le même nom ne rejoint jamais un run en cours
+    early: list[str] = []
+    inp = pipeline.prepare(BusinessInput(**req.model_dump(exclude={"fresh", "publish"})), log=early.append)
+    rid = cache.new_run_id(cache.make_run_id(inp.name, inp.url, inp.app_type, inp.references, inp.description, inp.city))
+    LOGS[rid], DONE[rid] = early, None
 
     def ask(question: str, choices: list[str]) -> Optional[str]:
         """Met le run en pause : la question part à l'interface (ligne « ❓ » du flux), la réponse revient par POST."""

@@ -13,12 +13,14 @@ from .config import RUNS_DIR
 
 
 def make_run_id(name: str, url: Optional[str], app_type: Optional[str] = None,
-                references: Optional[list[str]] = None) -> str:
-    """Le type choisi et les liens saisis font partie de la clé : les changer donne un nouveau cache."""
+                references: Optional[list[str]] = None, description: str = "", city: Optional[str] = None) -> str:
+    """Clé de cache : nom, site, type, liens, description et ville. Les changer donne un nouveau cache."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "app"
     key = f"{name}|{url or ''}"
     if app_type or references:
         key += f"|{app_type or ''}|{'|'.join(sorted(references or []))}"
+    if description or city:
+        key += f"|{description.strip().lower()}|{(city or '').lower()}"
     h = hashlib.sha1(key.encode()).hexdigest()[:6]
     return f"{slug}-{h}"
 
@@ -47,3 +49,25 @@ def clear(run_id: str, stages: Optional[list[str]] = None) -> None:
     for p in d.glob("*.json"):
         if stages is None or p.stem in stages:
             p.unlink()
+
+
+def new_run_id(cache_key: str) -> str:
+    """Identifiant unique d'un lancement : deux lancements ne se mélangent jamais (publication vs test)."""
+    import secrets
+    from datetime import datetime
+    return f"{cache_key}-{datetime.now().strftime('%H%M%S')}{secrets.token_hex(2)}"
+
+
+def seed_from_previous(run_id: str, cache_key: str, stages=("evidence", "analysis", "sections")) -> Optional[str]:
+    """Reprend les étapes déjà calculées du dernier lancement de même clé (sans repartir de zéro)."""
+    import shutil
+    prev = sorted((d for d in RUNS_DIR.glob(f"{cache_key}*") if d.is_dir() and d.name != run_id
+                   and (d / "evidence.json").exists()), key=lambda d: d.stat().st_mtime, reverse=True)
+    if not prev:
+        return None
+    dst = run_dir(run_id)
+    for st in stages:
+        src = prev[0] / f"{st}.json"
+        if src.exists() and not (dst / f"{st}.json").exists():
+            shutil.copy2(src, dst / f"{st}.json")
+    return prev[0].name

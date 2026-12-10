@@ -85,7 +85,7 @@ def discover(name: str, city: str | None = None, log=lambda *_: None) -> list[So
         log("  no search API key, skipping web search")
         return []
     loc = f" {city}" if city else ""
-    queries = [f'"{name}"{loc}', f'"{name}"{loc} avis', f'"{name}"{loc} actualité article',
+    queries = [f'"{name}"{loc}', *([f"{name}{loc}"] if city else []), f'"{name}"{loc} avis', f'"{name}"{loc} actualité article',
                f'{name} site:instagram.com', f'{name} site:facebook.com', f'{name} site:youtube.com',
                f'"{name}" site officiel']
     out, seen = [], set()
@@ -110,6 +110,9 @@ def _tokens(name: str) -> list[str]:
 
 FOREIGN_TLDS = (".hk", ".ru", ".it", ".cn", ".de", ".es", ".pt", ".co.uk", ".uk", ".jp", ".kr", ".tw", ".br", ".pl",
                 ".nl", ".ro", ".ua", ".by", ".kz", ".in", ".sg", ".my", ".id", ".vn", ".th", ".tr", ".gr", ".cz", ".hu")
+# domaines nationaux acceptés pour une entité française (.fr, .re…, et les génériques détournés)
+FRENCH_OK_CC = {"fr", "re", "gp", "mq", "gf", "yt", "pm", "nc", "pf", "eu", "io", "co", "me", "tv", "ai", "app", "gg", "ly",
+                "to", "fm", "cc", "ws", "la"}
 FOREIGN_SUB = re.compile(r"^(ru|it|hk|cn|zh|de|es|pt|uk|jp|pl|nl|tr|br|in|id|ar)\.", re.I)
 FOREIGN_PATH = re.compile(r"/(ru|it|zh|zh-hk|en-hk|hk|cn|de|es|pt|ja|ko|pl|tr)(/|$)", re.I)
 _STOP = {
@@ -125,6 +128,9 @@ def is_foreign(url: str | None, text: str = "") -> bool:
     u = urlparse(url or "")
     host = (u.hostname or "").lower()
     if host.endswith(FOREIGN_TLDS) or FOREIGN_SUB.match(host) or FOREIGN_PATH.search(u.path or ""):
+        return True
+    tld = host.rsplit(".", 1)[-1] if "." in host else ""
+    if len(tld) == 2 and tld not in FRENCH_OK_CC:  # domaine national étranger (.ae, .ch, .ma…), même en français
         return True
     if re.search(r"[\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]", text or ""):
         return True

@@ -132,11 +132,11 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
     models = list(dict.fromkeys([config.GEMINI_MODEL] + [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]))
 
     def post(mdl: str):
-        """Appel avec nouvelles tentatives sur surcharge (429/5xx) : 3 s, 8 s, 15 s, 30 s."""
+        """Appel avec deux nouvelles tentatives sur surcharge (429/5xx) : 2 s puis 5 s, puis modèle suivant."""
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
-        for wait in (3, 8, 15, 30, None):
+        for wait in (2, 5, None):
             try:
-                r = httpx.post(url, json=body, headers=headers, timeout=180)
+                r = httpx.post(url, json=body, headers=headers, timeout=90)
             except httpx.TransportError as e:
                 if wait is None:
                     raise
@@ -158,7 +158,7 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
 
     last: Exception | None = None
     for mdl in models:  # modèle principal, puis modèle de secours
-        for _ in range(2):  # une nouvelle tentative si le JSON est invalide
+        for _ in range(2):  # une nouvelle tentative si le JSON est invalide (sinon modèle suivant)
             try:
                 r = post(mdl)
                 r.raise_for_status()

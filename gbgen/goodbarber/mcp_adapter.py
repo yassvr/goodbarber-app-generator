@@ -549,23 +549,40 @@ class McpPublisher:
         existing[norm(name)] = page
         return page
 
-    async def ensure_categories(self, ctype: str, page_name: str) -> tuple[list[int], int | None]:
-        """(ids de catégories, id de section) de la section de contenu qui porte ce nom.
-        Une page neuve est vide : on lui ajoute une catégorie si besoin."""
-        for attempt in range(2):
-            ok, data = await self.gb.call("content_get", {**self.app, "type": "section", "section_type": ctype})
-            secs = sections_of(data) if ok else []
-            sec = next((s for s in secs if norm(s.get("name") or s.get("title")) == norm(page_name)), None)
-            if sec is None and len(secs) == 1:
-                sec = secs[0]
-            if sec is not None:
-                ids = cat_ids(sec)
-                sid = as_int(sec.get("section_id") or sec.get("id"))
-                if ids or ctype == "photo" or attempt:
-                    return ids, sid
-            await self.call("myapp_add", {"add": {"kind": "category", "in": page_name, "name": page_name}},
-                            f"catégorie {page_name}")
-        return [], None
+    async def ensure_categories(self, ctype: str, page: dict) -> tuple[list[int], int | None]:
+        """(ids de catégories, id de section) de la section de contenu de cette page.
+        La section est retrouvée par son id (= id de la page) ou son nom ; une page neuve est vide :
+        on lui ajoute une catégorie (sauf les galeries photo, qui n'en ont pas)."""
+        page_name, page_id = page["name"], as_int(page.get("id"))
+
+        def pick(secs: list[dict]) -> dict | None:
+            by_id = [x for x in secs if page_id and page_id in (as_int(x.get("section_id")), as_int(x.get("id")),
+                                                                  as_int(x.get("page_id")))]
+            by_name = [x for x in secs if norm(x.get("name") or x.get("title")) == norm(page_name)]
+            return (by_id or by_name or (secs if len(secs) == 1 else [None]))[0]
+
+        def ids_of(sec: dict) -> list[int]:
+            ids = cat_ids(sec)
+            ids += [i for d in walk(sec.get("categories") or []) if isinstance(d, dict)
+                    for i in [as_int(d.get("category_id"))] if i and i not in ids]
+            return ids
+
+        ok, data = await self.gb.call("content_get", {**self.app, "type": "section", "section_type": ctype})
+        sec = pick(sections_of(data) if ok else [])
+        sid = (as_int(sec.get("section_id") or sec.get("id")) if sec else None) or page_id
+        if ctype == "photo":  # les galeries n'ont pas de catégorie : l'id de la page suffit
+            return [], sid
+        ids = ids_of(sec) if sec else []
+        if ids:
+            return ids, sid
+        ok, added = await self.call("myapp_add", {"add": {"kind": "category", "in": page_name, "name": page_name}},
+                                    f"catégorie {page_name}")
+        cid = as_int(find_id(added, ("category_id", "id"))) if ok else None
+        if cid:
+            return [cid], sid
+        ok, data = await self.gb.call("content_get", {**self.app, "type": "section", "section_type": ctype})
+        sec = pick(sections_of(data) if ok else [])  # réponses brutes : runs/<id>/mcp_debug.json
+        return (ids_of(sec) if sec else []), sid
 
     def status_for(self, it: ContentItem) -> str:
         return config.GOODBARBER_GENERATED_STATUS if it.generated else "published"
@@ -604,7 +621,7 @@ class McpPublisher:
         ctype = CONTENT_TYPE.get(ptype)
         if not ctype:
             return
-        cats, sid = await self.ensure_categories(ctype, page["name"])
+        cats, sid = await self.ensure_categories(ctype, page)
         if ctype == "photo":
             name = norm(self.plan.app_name)
             good = [it for it in items if usable_image(it.image_url) and not BOILERPLATE.search(it.title)

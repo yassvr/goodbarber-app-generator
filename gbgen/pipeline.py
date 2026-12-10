@@ -37,12 +37,14 @@ def prepare(inp: BusinessInput, log: Log = print) -> BusinessInput:
 def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool = True,
         run_id: Optional[str] = None, ask: Optional[Ask] = None) -> AppPlan:
     inp = prepare(inp, log)
-    rid = run_id or cache.make_run_id(inp.name, inp.url, inp.app_type, inp.references)
+    key = cache.make_run_id(inp.name, inp.url, inp.app_type, inp.references, inp.description, inp.city)
+    rid = run_id or cache.new_run_id(key)
+    if not fresh and (src := cache.seed_from_previous(rid, key)):
+        log(f"  (étapes reprises du lancement {src} ; « Repartir de zéro » pour tout recalculer)")
     from .ai import llm
     llm.ERROR_LOG.set(cache.run_dir(rid) / "llm_errors.log")  # erreurs complètes de l'IA pour ce run
-    prev = cache.load(rid, "input") or {}
-    if fresh or sorted(prev.get("references") or []) != sorted(inp.references):
-        cache.clear(rid)  # nouveaux liens saisis : on recollecte
+    if fresh:
+        cache.clear(rid)
     cache.save(rid, "input", inp.model_dump())
     log(f"▶ Run {rid}")
 
@@ -55,6 +57,13 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     if c is not None:
         ev = Evidence.model_validate(c)
         log("1/5 Sources (cache)")
+        if inp.city:  # le filtre des homonymes étrangers s'applique aussi au cache
+            from .sources.search import is_foreign
+            n = len(ev.sources)
+            ev.sources = [x for x in ev.sources if x.kind in (SourceKind.user, SourceKind.website)
+                          or not is_foreign(x.url, f"{x.title} {x.text[:600]}")]
+            if len(ev.sources) < n:
+                log(f"  ✕ {n - len(ev.sources)} source(s) étrangère(s) retirée(s) du cache")
     else:
         log("1/5 Collecte des sources")
         from .sources import gather
