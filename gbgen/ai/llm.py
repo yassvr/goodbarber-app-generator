@@ -79,8 +79,8 @@ COMPAT = {"openai": lambda: (config.OPENAI_API_KEY, config.OPENAI_BASE_URL, conf
 
 
 def providers() -> list[str]:
-    """Fournisseurs disponibles, le principal d'abord, puis les secours (Gemini, Groq gratuit, puis OpenAI)."""
-    have = [p for p in ("anthropic", "gemini", "groq", "openai") if KEYS[p]()]
+    """Fournisseurs disponibles, le principal d'abord (Claude si sa clé est là), puis les secours (Groq, Gemini, OpenAI)."""
+    have = [p for p in ("anthropic", "groq", "gemini", "openai") if KEYS[p]()]
     forced = (config.LLM_PROVIDER or "").lower()
     if forced in have:
         have.remove(forced)
@@ -414,23 +414,35 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
     raise RuntimeError(f"{mdl} : {str(last)[:200] if last else 'pas de réponse'}")
 
 
-def _structured_anthropic(model: Type[T], system: str, prompt: str, max_tokens: int, tool_name: str) -> T:
+def _structured_anthropic(model: Type[T], system: str, prompt: str, max_tokens: int, tool_name: str = "submit",
+                         mdl: str | None = None, effort: str | None = None) -> T:
+    """Claude : la réponse arrive comme appel de l'outil « submit » (schéma Pydantic) ; si le modèle répond en
+    texte, le JSON est lu de façon tolérante. Consigne raccourcie et consigne système en cache pour le coût."""
     import anthropic
 
-    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY, max_retries=3)
     schema = _inline_refs(model.model_json_schema())
+    prompt = fit_prompt(prompt, config.ANTHROPIC_MAX_CHARS)
     msg = client.messages.create(
-        model=config.LLM_MODEL,
-        max_tokens=max_tokens,
-        system=system,
-        tools=[{"name": tool_name, "description": f"Submit the {model.__name__}", "input_schema": schema}],
-        tool_choice={"type": "tool", "name": tool_name},
-        messages=[{"role": "user", "content": prompt}],
+        model=mdl or config.LLM_MODEL,
+        max_tokens=min(max_tokens, 16000),
+        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        tools=[{"name": tool_name, "description": f"Renvoie le résultat ({model.__name__}) au format demandé.",
+                "input_schema": schema}],
+        # les modèles récents refusent l'appel d'outil forcé : on le demande dans la consigne
+        tool_choice={"type": "auto"},
+        output_config={"effort": effort or config.ANTHROPIC_EFFORT},
+        messages=[{"role": "user", "content": prompt + f"\n\nRéponds uniquement en appelant l'outil « {tool_name} »."}],
     )
+    if msg.stop_reason == "refusal":
+        raise RuntimeError(f"Claude a refusé la demande ({getattr(msg.stop_details, 'category', None)})")
     for block in msg.content:
-        if block.type == "tool_use":
+        if block.type == "tool_use" and block.name == tool_name:
             return model.model_validate(block.input)
-    raise RuntimeError(f"LLM returned no tool call (stop_reason={msg.stop_reason})")
+    text = "".join(b.text for b in msg.content if b.type == "text")
+    if text.strip():
+        return _parse_lenient(model, text)
+    raise RuntimeError(f"Claude : pas de réponse exploitable (stop_reason={msg.stop_reason})")
 
 
 LAST_PROVIDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("llm_last_provider", default=None)

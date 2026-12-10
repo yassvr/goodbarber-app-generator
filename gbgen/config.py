@@ -11,7 +11,9 @@ RUNS_DIR = Path(os.getenv("RUNS_DIR", ROOT / "runs"))
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-LLM_MODEL = os.getenv("LLM_MODEL", "claude-sonnet-5-5")
+LLM_MODEL = os.getenv("LLM_MODEL", "claude-sonnet-5-5")  # modèle Claude principal (si ANTHROPIC_API_KEY)
+ANTHROPIC_EFFORT = os.getenv("ANTHROPIC_EFFORT", "medium")  # low | medium | high : réflexion et coût
+ANTHROPIC_MAX_CHARS = int(os.getenv("ANTHROPIC_MAX_CHARS", "40000"))  # taille max de la consigne envoyée
 # Gemini (Google AI Studio) : utilisé si ANTHROPIC_API_KEY est vide, ou si LLM_PROVIDER=gemini
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "") or os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
@@ -38,7 +40,8 @@ MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY", "")
 MISTRAL_BASE_URL = os.getenv("MISTRAL_BASE_URL", "https://api.mistral.ai/v1").rstrip("/")
 
 # LLM-as-a-judge : panel de juges gratuits (ceux dont la clé manque sont ignorés)
-JUDGES = os.getenv("JUDGES", "gemini,llama,mistral,gptoss")
+JUDGES = os.getenv("JUDGES", "claude,gemini,llama,mistral,gptoss")
+JUDGE_CLAUDE_MODEL = os.getenv("JUDGE_CLAUDE_MODEL", "claude-haiku-5-5")  # juge Claude (économique)
 JUDGE_GEMINI_MODEL = os.getenv("JUDGE_GEMINI_MODEL", GEMINI_MODEL)
 # second juge Groq : un modèle ouvert (Qwen, Llama...) ; s'il n'est pas servi, le meilleur disponible est pris
 JUDGE_LLAMA_MODEL = os.getenv("JUDGE_LLAMA_MODEL", "qwen/qwen3.8-27b")

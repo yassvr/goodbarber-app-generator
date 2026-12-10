@@ -90,15 +90,16 @@ class Verdict(BaseModel):
 # ---------- Le panel ----------
 # (id, libellé, fournisseur, modèle par défaut) ; tous gratuits (avec limites de débit)
 PANEL_DEFAULT = [
+    ("claude", "Claude", "anthropic", lambda: config.JUDGE_CLAUDE_MODEL),
     ("gemini", "Gemini", "gemini", lambda: config.JUDGE_GEMINI_MODEL),
     ("llama", "Modèle ouvert (Groq)", "groq", lambda: config.JUDGE_LLAMA_MODEL),
     ("mistral", "Mistral", "mistral", lambda: config.JUDGE_MISTRAL_MODEL),
     ("gptoss", "GPT-OSS (Groq)", "groq", lambda: config.JUDGE_GPTOSS_MODEL),
 ]
-KEYS = {"gemini": lambda: config.GOOGLE_API_KEY, "groq": lambda: config.GROQ_API_KEY,
+KEYS = {"anthropic": lambda: config.ANTHROPIC_API_KEY, "gemini": lambda: config.GOOGLE_API_KEY, "groq": lambda: config.GROQ_API_KEY,
         "mistral": lambda: config.MISTRAL_API_KEY}
 BASES = {"groq": lambda: config.GROQ_BASE_URL, "mistral": lambda: config.MISTRAL_BASE_URL}
-KEY_NAMES = {"gemini": "GOOGLE_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY"}
+KEY_NAMES = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GOOGLE_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY"}
 
 
 _GROQ_IDS: list[str] | None = None
@@ -286,6 +287,8 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
 # ---------- Appel d'un juge ----------
 def _ask(judge: dict, dossier: str) -> Verdict:
     prov, mdl = judge["provider"], judge["model"]
+    if prov == "anthropic":  # effort bas : un avis structuré, pas une longue réflexion
+        return llm._structured_anthropic(Verdict, SYSTEM, dossier, 3500, "verdict", mdl=mdl, effort="low")
     if prov == "gemini":
         # Google conseille de laisser la température à 1 pour Gemini 3 (sinon risque de boucles)
         fb = [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]
