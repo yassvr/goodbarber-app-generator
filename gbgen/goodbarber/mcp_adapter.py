@@ -766,21 +766,44 @@ class McpPublisher:
                     or p.get("visible") is False:
                 continue
             await self.set_visible({"scope": "page", "page": str(pid)}, f"page modèle {p.get('name')}")
-        # Blocs d'accueil : masquer les blocs de contenu du modèle, ajouter les nôtres
-        blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]]
+        # Blocs d'accueil : l'accueil est limité à 20 blocs, et un bloc masqué compte encore. On SUPPRIME donc
+        # les blocs de contenu qui ne pointent pas vers une page de ce run (modèle, runs précédents) et les
+        # doublons, puis on ajoute seulement ceux qui manquent.
+        blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]
+                  if isinstance(b, dict)]
         our_ids = {str(p.get("id")) for p in mine}
+        keep_ids = (self.used_ids or set()) | our_ids
+        kept, seen_pages, removed, hidden = [], set(), 0, 0
         for b in blocks:
-            if isinstance(b, dict) and b.get("type") not in ("legal", "copyright", "login_button", "navigation") \
-                    and b.get("published", True) and str(b.get("page")) not in our_ids:
+            if b.get("type") in ("legal", "copyright", "login_button", "navigation"):
+                kept.append(b)
+                continue
+            page = str(b.get("page"))
+            if page in keep_ids and page not in seen_pages:
+                seen_pages.add(page)
+                kept.append(b)
+                continue
+            ok, _ = await self.gb.call("myapp_remove", {**self.app, "target": {"scope": "home_block", "item": str(b.get("id"))}})
+            if ok:
+                removed += 1
+            elif b.get("published", True):  # suppression refusée : au moins masqué
                 await self.set_visible({"scope": "home_block", "item": str(b.get("id"))},
-                                       f"bloc d'accueil modèle {b.get('header_title') or b.get('name')}")
-        shown = {str(b.get("page")) for b in blocks if isinstance(b, dict)}
+                                       f"bloc d'accueil {b.get('header_title') or b.get('name')}")
+                hidden += 1
+        if removed or hidden:
+            self.step("blocs d'accueil anciens", True, f"{removed} supprimé(s), {hidden} masqué(s)")
+        shown = {str(b.get("page")) for b in kept}
+        room = 20 - len(kept)
         for p in mine:
             if str(p.get("type") or "") in ("articles", "events", "photo_galleries", "videos", "map", "") \
                     and str(p.get("id")) not in shown:
-                await self.call("myapp_add", {"add": {"kind": "home_block", "type": "content",
-                                                      "source": str(p.get("id") or p.get("name"))}},
-                                f"bloc d'accueil {p.get('name')}")
+                if room <= 0:
+                    self.step(f"bloc d'accueil {p.get('name')}", False, "accueil plein (20 blocs), bloc non ajouté")
+                    continue
+                ok, _ = await self.call("myapp_add", {"add": {"kind": "home_block", "type": "content",
+                                                              "source": str(p.get("id") or p.get("name"))}},
+                                        f"bloc d'accueil {p.get('name')}")
+                room -= ok
 
     def hero_image(self) -> str | None:
         name = norm(self.plan.app_name)

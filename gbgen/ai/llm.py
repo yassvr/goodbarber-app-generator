@@ -178,7 +178,20 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
             text = ""
             try:
                 data = r.json()
-                text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+                cand = (data.get("candidates") or [{}])[0]
+                parts = (cand.get("content") or {}).get("parts")
+                reason = cand.get("finishReason")
+                if not parts:
+                    gc = body["generationConfig"]
+                    if reason == "MAX_TOKENS" and gc["maxOutputTokens"] < 32768:
+                        # le modèle a épuisé son budget (souvent en réflexion) avant d'écrire : on l'agrandit
+                        gc["maxOutputTokens"] = min(gc["maxOutputTokens"] * 2, 32768)
+                        log_error(f"gemini {mdl} MAX_TOKENS", f"budget porté à {gc['maxOutputTokens']}")
+                        raise RuntimeError("réponse coupée (MAX_TOKENS), nouvel essai avec plus de place")
+                    raise RuntimeError(f"réponse vide (finishReason={reason or 'inconnu'})")
+                text = "".join(p.get("text", "") for p in parts)
+                if reason == "MAX_TOKENS" and body["generationConfig"]["maxOutputTokens"] < 32768:
+                    body["generationConfig"]["maxOutputTokens"] = min(body["generationConfig"]["maxOutputTokens"] * 2, 32768)
                 return _parse_lenient(model, text)
             except Exception as e:  # noqa: BLE001
                 last = e
