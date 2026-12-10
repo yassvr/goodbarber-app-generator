@@ -153,10 +153,18 @@ def pages_of(app_data: Any) -> list[dict]:
     return out
 
 
+# titres qui ne sont pas du contenu (catégorie par défaut, modèle vide)
+PLACEHOLDER_TITLE = re.compile(r"^(cat[ée]gorie principale|main category|untitled|sans titre|new article|nouvel article)$", re.I)
+
+
 def sections_of(data: Any) -> list[dict]:
-    """Sections lues avec content_get type section (avec leurs catégories)."""
+    """Sections lues avec content_get type section (avec leurs catégories).
+    Les catégories (« Catégorie principale »…) portent aussi un section_id : on les exclut."""
+    cats = {id(c) for d in walk(data) if isinstance(d.get("categories"), list) for c in d["categories"] if isinstance(c, dict)}
     out = []
     for d in walk(data):
+        if id(d) in cats or "category_id" in d:
+            continue
         if ("categories" in d or "section_id" in d) and (d.get("name") or d.get("title")):
             out.append(d)
     return out
@@ -646,6 +654,9 @@ class McpPublisher:
             self.step(f"contenu {s.title}", False, "aucune catégorie lue pour cette page")
             return
         for it in items:
+            if PLACEHOLDER_TITLE.match((it.title or "").strip()):
+                self.stats["skipped"] += 1
+                continue
             args: dict[str, Any] = {"type": ctype, "title": it.title[:250], "category_ids": cats[:1],
                                     "status": self.status_for(it)}
             if it.summary:
@@ -750,6 +761,17 @@ class McpPublisher:
         keep_names = ("home", "accueil", "settings", "réglages", "paramètres", "my account", "mon compte",
                       "legal", "mentions", "terms", "cgu", "privacy", "confidentialité")
         mine = []
+        # pour chaque nom de rubrique, la page gardée est celle de ce run ; si l'id renvoyé à la création
+        # n'a pas été reconnu, on garde la plus récente (sinon notre propre page serait masquée comme doublon)
+        by_name: dict[str, list[dict]] = {}
+        for p in pages_of(data):
+            n = norm(p.get("name") or p.get("title") or "")
+            if n in self.ours and p.get("id"):
+                by_name.setdefault(n, []).append(p)
+        for n, ps in by_name.items():
+            if not any(str(p["id"]) in self.used_ids for p in ps):
+                newest = max(ps, key=lambda p: as_int(p["id"]) or 0)
+                self.used_ids.add(str(newest["id"]))
         for p in pages_of(data):
             name, ptype = norm(p.get("name") or p.get("title") or ""), str(p.get("type") or "")
             pid = p.get("id")
@@ -761,6 +783,8 @@ class McpPublisher:
                         await self.set_visible({"scope": "page", "page": str(pid)}, f"doublon {p.get('name')}")
                     continue
                 mine.append(p)
+                if p.get("published") is False or p.get("visible") is False:  # notre page doit être en ligne
+                    await self.set_visible_on({"scope": "page", "page": str(pid)}, f"publication {p.get('name')}")
                 continue
             if ptype in keep_types or any(k in name for k in keep_names) or p.get("published") is False \
                     or p.get("visible") is False:
@@ -1002,11 +1026,17 @@ class McpPublisher:
                                                           "per_page": 100})
             if not ok:
                 continue
+            nested = {id(c) for d in walk(data) for k in ("categories", "category", "section")
+                      for c in (d.get(k) if isinstance(d.get(k), list) else [d.get(k)]) if isinstance(c, dict)}
             for d in walk(data):
+                if id(d) in nested or "category_id" in d and "content_id" not in d:
+                    continue  # une catégorie ou une section, pas un contenu
                 cid, title = as_int(d.get("id") or d.get("content_id")), d.get("title")
                 if not cid or not isinstance(title, str):
                     continue
                 r = sensitive_reason(title, str(d.get("summary") or d.get("leadin") or ""))
+                if not r and PLACEHOLDER_TITLE.match(title.strip()):
+                    r = "titre de remplissage"
                 if r:
                     await self.call("content_change", {"type": ctype, "content_id": cid, "status": "draft"},
                                     f"retiré ({r}) : {title[:50]}")
