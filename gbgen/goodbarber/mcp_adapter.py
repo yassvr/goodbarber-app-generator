@@ -292,25 +292,25 @@ class McpPublisher:
                     changes.append(ch)
                     break
         if changes:
-            await self.call("myapp_change", {"target": {"scope": "app", "part": "palette"}, "changes": changes[:20]},
-                            f"couleurs ({len(changes)})")
+            await self.change_batch({"scope": "app", "part": "palette"}, changes, "couleurs")
         else:
             self.step("couleurs", False, f"palette non reconnue, à régler à la main : {str(pal)[:300]}")
         # Polices : titres -> font_heading, le reste -> font_body
         ok, typo = await self.gb.call("myapp_get_app", {**self.app, "target": {"scope": "app", "part": "typography"},
                                                          "intent": "fonts"})
         changes, seen = [], set()
+        parts = {"palette", "typography", "background", "buttons", "fields", "header", "spacing", "thumbnails",
+                 "icon_set", "login_screen", "floating_button", "haptics"}
         for d in walk(typo) if ok else []:
             item = d.get("item")
-            if not item or item in seen or d.get("intent") not in (None, "fonts"):
+            if not item or item in seen or str(item) in parts or d.get("intent") not in (None, "fonts"):
                 continue
             seen.add(item)
             lab = norm(f"{item} {d.get('label', '')}")
             font = i.font_heading if any(k in lab for k in ("title", "titre", "heading", "header")) else i.font_body
             changes.append({"intent": "fonts", "item": str(item), "detail": "family", "value": font})
         if changes:
-            await self.call("myapp_change", {"target": {"scope": "app", "part": "typography"}, "changes": changes[:20]},
-                            f"polices ({len(changes)})")
+            await self.change_batch({"scope": "app", "part": "typography"}, changes, "polices")
         else:
             self.step("polices", False, f"typographie non reconnue, à régler à la main : {str(typo)[:300]}")
         site = urlparse(p.input.url or "").hostname or ""
@@ -320,6 +320,23 @@ class McpPublisher:
                                              "changes": [{"intent": "logo", "value": i.logo_url}]}, "logo")
         elif i.logo_url:
             self.step("logo", True, f"ignoré : {logo_host or i.logo_url} n'est pas le site de l'établissement")
+
+    async def change_batch(self, target: dict, changes: list[dict], label: str) -> None:
+        """Envoie les changements en un lot ; si le lot est refusé (un seul élément suffit),
+        on les renvoie un par un pour appliquer tous ceux qui passent."""
+        ok, data = await self.gb.call("myapp_change", {**self.app, "target": target, "changes": changes[:20]})
+        if ok:
+            self.step(f"{label} ({len(changes[:20])})", True, "ok")
+            return
+        passed, refused = 0, []
+        for ch in changes[:20]:
+            ok, data = await self.gb.call("myapp_change", {**self.app, "target": target, "changes": [ch]})
+            if ok:
+                passed += 1
+            else:
+                refused.append(str(ch.get("item")))
+        self.step(f"{label} ({passed}/{len(changes[:20])})", passed > 0,
+                  "ok" + (f", refusés : {', '.join(refused)}" if refused else ""))
 
     # 3. pages
     async def existing_pages(self) -> dict[str, dict]:
