@@ -1,6 +1,7 @@
 """Outils en ligne de commande pour le serveur MCP GoodBarber.
 
   python gb_mcp.py login              connexion OAuth (navigateur), puis liste des apps
+  python gb_mcp.py status             adresse du serveur et présence des jetons (sans réseau)
   python gb_mcp.py apps               apps couvertes par la connexion
   python gb_mcp.py tools              liste des outils + schémas -> runs/mcp_tools.json
   python gb_mcp.py app                pages, menu et blocs de l'app (GOODBARBER_APP_ID)
@@ -11,7 +12,7 @@ import json
 import sys
 
 from gbgen import cache, config
-from gbgen.goodbarber.mcp_client import GoodBarberMCP, run_async, token_file
+from gbgen.goodbarber.mcp_client import GoodBarberMCP, has_credentials, run_async, token_file
 from gbgen.models import AppPlan
 
 
@@ -21,13 +22,20 @@ def show(x):
 
 async def main(argv):
     cmd = argv[0] if argv else "login"
+    if cmd == "status":
+        print(f"Serveur : {config.GOODBARBER_MCP_URL}\nFichier de jetons : {token_file()}\n"
+              f"Jetons présents : {'oui' if has_credentials() else 'non'}")
+        return
     if cmd not in ("login", "apps", "tools", "app", "call"):
         print(__doc__)
         return
     async with GoodBarberMCP(log=print) as gb:
         if cmd in ("login", "apps"):
             if cmd == "login":
-                print(f"Connecté à {config.GOODBARBER_MCP_URL}. Jetons enregistrés dans {token_file()}")
+                if has_credentials():
+                    print(f"Connecté à {config.GOODBARBER_MCP_URL}. Jetons enregistrés dans {token_file()}")
+                else:
+                    print(f"ATTENTION : aucun jeton enregistré dans {token_file()}, la connexion a échoué.")
             ok, data = await gb.call("myapp_get_app", {})
             show(data)
         elif cmd == "tools":

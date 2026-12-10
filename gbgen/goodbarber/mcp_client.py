@@ -17,6 +17,7 @@ Outils utilisés (34 au total sur le serveur) :
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import threading
 import webbrowser
@@ -88,13 +89,20 @@ class _CallbackServer:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
-                q = parse_qs(urlparse(self.path).query)
+                u = urlparse(self.path)
+                # Le navigateur demande aussi /favicon.ico : on ignore tout sauf /callback,
+                # sinon cette requête écrase le code OAuth reçu juste avant.
+                if u.path.rstrip("/") != "/callback" or outer.done.is_set():
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                q = parse_qs(u.query)
                 outer.result = {k: v[0] for k, v in q.items()}
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
-                msg = "Connexion GoodBarber réussie, vous pouvez fermer cet onglet." if "code" in q \
-                    else f"Erreur OAuth : {outer.result}"
+                msg = ("Code GoodBarber reçu, retournez dans le terminal pour voir le résultat."
+                       if "code" in q else f"Erreur OAuth : {html.escape(str(outer.result))}")
                 self.wfile.write(f"<html><body><h2>{msg}</h2></body></html>".encode("utf-8"))
                 outer.done.set()
 
