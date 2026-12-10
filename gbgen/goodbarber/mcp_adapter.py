@@ -316,6 +316,26 @@ def usable_image(u: str | None) -> bool:
     return ok
 
 
+def image_key(u: str | None) -> str:
+    """Même image sous plusieurs adresses (taille, format, paramètres) : clé sans requête ni suffixe de taille."""
+    if not u:
+        return ""
+    path = urlparse(u).netloc.lower() + urlparse(u).path.lower()
+    path = re.sub(r"[-_](?:\d{2,4}x\d{2,4}|scaled|thumb|thumbnail|large|medium|small)(?=\.\w+$)", "", path)
+    return re.sub(r"\.(?:jpe?g|png|gif|webp)$", "", path)
+
+
+def same_text(a: str, b: str) -> bool:
+    """Deux textes quasi identiques (même paragraphe repris, légère variante)."""
+    from difflib import SequenceMatcher
+    a, b = norm(a)[:600], norm(b)[:600]
+    if not a or not b:
+        return False
+    if a == b or (min(len(a), len(b)) > 80 and (a in b or b in a)):
+        return True
+    return SequenceMatcher(None, a, b).quick_ratio() > 0.9 and SequenceMatcher(None, a, b).ratio() > 0.85
+
+
 def plain(t: str | None) -> str:
     """Texte sans balises HTML (les textes du héros de l'accueil refusent le HTML)."""
     t = re.sub(r"<br\s*/?>", " ", t or "", flags=re.I)
@@ -351,7 +371,8 @@ def body_html(it: ContentItem) -> str:
         if len(paras) == 1 and len(paras[0]) > 500:
             sents = re.split(r"(?<=[.!?])\s+", paras[0])
             paras = [" ".join(sents[i:i + 3]) for i in range(0, len(sents), 3)]
-        b = "".join(f"<p>{html.escape(p)}</p>" for p in paras if p)
+        b = "".join(f"<p>{html.escape(p, quote=False)}</p>" for p in paras if p)
+    b = re.sub(r"&(?:amp;)?#(?:x27|39);", "’", b).replace("&amp;quot;", "\"").replace("&quot;", "\"")
     return b + provenance_html(it)
 
 
@@ -393,6 +414,7 @@ class McpPublisher:
         self._img_shape: dict | None = None
         self._img_err = False  # ids des pages avec au moins un contenu publié
         self._photo_err_noted = False
+        self.used_images: set[str] = set()  # images déjà publiées par ce run (pages et galeries), pour ne pas les répéter
         self.created_app_id: str | None = None  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
     def step(self, name: str, ok: bool, detail: Any = "") -> None:
@@ -742,28 +764,43 @@ class McpPublisher:
             return
         if ptype == "about_page":
             pid = as_int(page.get("id"))
-            blocks = []
+            blocks, texts, titles = [], [], set()
             for it in items:
-                if usable_image(it.image_url):
-                    blocks.append({"kind": "photo", "image": it.image_url})
                 title = self.plan.app_name if ("|" in it.title or len(it.title) > 60) else it.title
                 link = (f'<p><a href="{html.escape(it.link)}">{html.escape(it.link if s.type == SectionType.links else "En savoir plus")}</a></p>'
                         if it.link and it.link.startswith("http") else "")
                 body = body_html(it)
                 if not plain(body) and not link:
                     continue  # pas de bloc texte vide
-                blocks.append({"kind": "text", "text": f"<h2>{html.escape(html.unescape(title))}</h2>{body}{link}"})
+                # pas deux fois le même paragraphe ni le même intertitre sur une page
+                if norm(title) in titles and norm(title) != norm(self.plan.app_name) or any(same_text(plain(body), t) for t in texts):
+                    self.stats["skipped"] += 1
+                    continue
+                titles.add(norm(title))
+                texts.append(plain(body))
+                key = image_key(it.image_url)
+                if key and key not in self.used_images and usable_image(it.image_url):
+                    self.used_images.add(key)
+                    blocks.append({"kind": "photo", "image": it.image_url})
+                blocks.append({"kind": "text", "text": f"<h2>{html.escape(html.unescape(title), quote=False)}</h2>{body}{link}"})
                 self.count(it)
             if pid:
-                # on remplace le contenu laissé par un run précédent au lieu de l'empiler
+                # on remplace le contenu laissé par un run précédent (et le bloc vide du modèle) au lieu de l'empiler
                 ok, cur = await self.gb.call("content_get", {**self.app, "type": "page", "content_id": pid,
                                                              "with_blocks": True})
-                old = [as_int(d.get("block_id") or d.get("id")) for d in walk(cur) if d.get("block_id")] if ok else []
-                old += [as_int(b.get("id")) for d in (walk(cur) if ok else []) if isinstance(d.get("blocks"), list)
-                        for b in d["blocks"] if isinstance(b, dict) and b.get("id") and as_int(b.get("id")) not in old]
+                old: list[int] = []
+                if ok and isinstance(cur, dict):
+                    bl = cur.get("blocks")
+                    bl = bl.get("items") if isinstance(bl, dict) else bl
+                    old = [as_int(b.get("block_id") or b.get("id")) for b in (bl or []) if isinstance(b, dict)]
+                removed = 0
                 for bid in [b for b in old if b]:
-                    await self.call("content_remove", {"type": "page", "content_id": pid, "block_id": bid},
-                                    f"ancien bloc {bid}", quiet_ok=True)
+                    ok2, _ = await self.gb.call("content_remove", {**self.app, "type": "page", "target": "block",
+                                                                   "content_id": pid, "block_id": bid})
+                    removed += bool(ok2)
+                if old:
+                    self.step(f"page {s.title} : anciens blocs", removed == len([b for b in old if b]),
+                              f"{removed}/{len(old)} retiré(s)")
                 for k in range(0, len(blocks), 10):
                     ok, _ = await self.call("content_add", {"type": "page", "content_id": pid, "blocks": blocks[k:k + 10]},
                                             f"page {s.title} : blocs {k + 1}-{min(k + 10, len(blocks))}")
@@ -780,15 +817,20 @@ class McpPublisher:
             name = norm(self.plan.app_name)
             good = [it for it in items if usable_image(it.image_url) and not BOILERPLATE.search(it.title)
                     and not (OTHER_PLACE.search(it.title) and name not in norm(it.title))]
-            photos, seen_img = [], set()
+            photos = []
             for it in good:
-                if it.image_url in seen_img:
-                    continue
-                seen_img.add(it.image_url)
+                key = image_key(it.image_url)
+                if not key or key in self.used_images:
+                    self.stats["skipped"] += 1
+                    continue  # même image (autre taille ou adresse) déjà publiée
                 t = ("" if it.title.startswith("og:") else it.title[:240]) or self.plan.app_name
+                if any(norm(t) == norm(x["title"]) for x in photos) and norm(t) != norm(self.plan.app_name):
+                    self.stats["skipped"] += 1
+                    continue  # même légende : doublon probable
                 base, k = t, 2
                 while norm(t) in {norm(x["title"]) for x in photos}:  # titres uniques (le nettoyage garde un par titre)
                     t, k = f"{base} ({k})", k + 1
+                self.used_images.add(key)
                 it.title = t
                 photos.append({"image": it.image_url, "title": t, "description": (it.summary or "")[:500]})
             if not sid:
