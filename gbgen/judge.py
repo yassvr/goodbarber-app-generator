@@ -64,16 +64,17 @@ class Removal(BaseModel):
 
 class Fix(BaseModel):
     target: str = Field(description="Identifiant de l'élément, ex. S3.2")
-    field: Literal["title", "summary", "body"]
+    field: Literal["title", "summary", "body", "price", "date", "address"]
     find: str = Field(description="Texte exact à remplacer, copié tel quel depuis le dossier")
-    replace: str = Field(description="Nouveau texte : même information, mieux mise en forme. Aucun fait nouveau.")
+    replace: str = Field(description="Nouveau texte : mise en forme corrigée, ou valeur exacte des SOURCES "
+                                     "si le plan contient un fait faux (prix, date, adresse). Jamais de fait inventé.")
     reason: str = ""
 
 
 class Verdict(BaseModel):
     scores: list[CriterionScore]
     remove: list[Removal] = Field(default_factory=list, description="Éléments ou rubriques à retirer avant publication")
-    fixes: list[Fix] = Field(default_factory=list, description="Corrections de mise en forme (8 au plus)")
+    fixes: list[Fix] = Field(default_factory=list, description="Corrections de faits faux et de mise en forme (10 au plus)")
     suspect_facts: list[str] = Field(default_factory=list,
                                      description="Faits du plan absents ou contredits par les sources (citer le texte)")
     blocking: bool = Field(default=False, description="true seulement si l'app ne doit PAS être publiée "
@@ -90,9 +91,9 @@ class Verdict(BaseModel):
 # (id, libellé, fournisseur, modèle par défaut) ; tous gratuits (avec limites de débit)
 PANEL_DEFAULT = [
     ("gemini", "Gemini", "gemini", lambda: config.JUDGE_GEMINI_MODEL),
-    ("llama", "Llama 3.3 70B (Groq)", "groq", lambda: config.JUDGE_LLAMA_MODEL),
+    ("llama", "Llama (Groq)", "groq", lambda: config.JUDGE_LLAMA_MODEL),
     ("mistral", "Mistral", "mistral", lambda: config.JUDGE_MISTRAL_MODEL),
-    ("gptoss", "GPT-OSS 120B (Groq)", "groq", lambda: config.JUDGE_GPTOSS_MODEL),
+    ("gptoss", "GPT-OSS (Groq)", "groq", lambda: config.JUDGE_GPTOSS_MODEL),
 ]
 KEYS = {"gemini": lambda: config.GOOGLE_API_KEY, "groq": lambda: config.GROQ_API_KEY,
         "mistral": lambda: config.MISTRAL_API_KEY}
@@ -119,6 +120,22 @@ def _groq_models() -> list[str]:
                 llm.log_error("groq liste des modèles", repr(e))
                 _GROQ_IDS = []
         return _GROQ_IDS
+
+
+# modèles de secours essayés dans l'ordre si le modèle choisi répond 404 (retiré par Groq)
+GROQ_FALLBACKS = {
+    "llama": ["meta-llama/llama-4-maverick-17b-128e-instruct", "meta-llama/llama-4-scout-17b-16e-instruct",
+              "llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+    "gptoss": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+}
+
+
+def _groq_candidates(jid: str, first: str) -> list[str]:
+    """Modèle choisi, puis les modèles de la famille servis par Groq, puis les secours connus."""
+    ids = _groq_models()
+    fam = [i for i in ids if ("llama" in i.lower() if jid == "llama" else "gpt-oss" in i)
+           and not re.search(r"guard|whisper|tts|safeguard", i, re.I)]
+    return list(dict.fromkeys([first] + fam + GROQ_FALLBACKS.get(jid, [])))
 
 
 def _resolve_model(jid: str, prov: str, mdl: str) -> str:
@@ -148,8 +165,6 @@ def panel(only: list[str] | None = None) -> list[dict]:
             continue
         ok = bool(KEYS[prov]())
         model = _resolve_model(jid, prov, mdl()) if ok else mdl()
-        if jid == "llama" and model != mdl():
-            label = f"{model.split('/')[-1]} (Groq)"
         out.append({"id": jid, "label": label, "provider": prov, "model": model, "available": ok, "key": KEY_NAMES[prov]})
     return out
 
@@ -183,7 +198,9 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
                 "Puis, pour préparer la publication :\n"
                 "- remove : les éléments (S3.2) ou rubriques (S5) qui parlent d'un homonyme, d'un autre lieu, "
                 "sont hors sujet, vides ou en double. Jamais l'accueil (S1).\n"
-                "- fixes : 8 corrections de mise en forme au plus ; `find` doit être copié EXACTEMENT depuis le dossier.\n"
+                "- fixes : 10 corrections au plus. D'abord les FAITS FAUX : un prix, une date ou une adresse du plan "
+                "qui diffère des sources est remplacé par la valeur exacte des sources (champ price, date, address, "
+                "title, summary ou body). Puis la mise en forme. `find` doit être copié EXACTEMENT depuis le dossier.\n"
                 "- suspect_facts : faits précis du plan introuvables dans les sources.\n"
                 "- blocking : true seulement si l'app entière est fausse (mauvaise entité, contenu inutilisable).\n\n")
     head = [f"# ENTITÉ CHERCHÉE\nNom saisi : {p['input'].get('name')} | ville : {p['input'].get('city') or '?'}",
@@ -252,8 +269,20 @@ def _ask(judge: dict, dossier: str) -> Verdict:
         fb = [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]
         return llm._structured_gemini(Verdict, SYSTEM, dossier, 8000, models=list(dict.fromkeys([mdl] + fb)),
                                       temperature=1.0 if "gemini-3" in mdl else 0.1)
-    return llm._structured_openai(Verdict, SYSTEM, dossier, 3500, name=judge["id"],
-                                  endpoint=(KEYS[prov](), BASES[prov](), mdl), temperature=0.1)
+    models = _groq_candidates(judge["id"], mdl) if prov == "groq" else [mdl]
+    last: Exception | None = None
+    for m in models[:5]:
+        try:
+            out = llm._structured_openai(Verdict, SYSTEM, dossier, 3500, name=judge["id"],
+                                         endpoint=(KEYS[prov](), BASES[prov](), m), temperature=0.1)
+            judge["model"] = m  # modèle réellement utilisé, affiché dans le rapport
+            return out
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if not re.search(r"HTTP 404|model_not_found|does not exist|decommissioned|HTTP 400.*model", str(e), re.I):
+                raise
+            llm.log_error(f"juge {judge['id']}", f"modèle {m} indisponible, essai du suivant")
+    raise last or RuntimeError("aucun modèle")
 
 
 def _norm_target(t: str) -> str:
@@ -294,7 +323,7 @@ def _one(judge: dict, dossier: str) -> dict:
                 scores[k] = {"score": max(1, min(10, int(s.score))), "justification": s.justification}
         return {**judge, "ok": True, "seconds": round(time.time() - t0, 1), "scores": scores,
                 "remove": [{"target": _norm_target(r.target), "reason": r.reason} for r in v.remove if _norm_target(r.target)],
-                "fixes": [{**f.model_dump(), "target": _norm_target(f.target)} for f in v.fixes[:8] if _norm_target(f.target)],
+                "fixes": [{**f.model_dump(), "target": _norm_target(f.target)} for f in v.fixes[:10] if _norm_target(f.target)],
                 "suspect_facts": v.suspect_facts[:10], "blocking": v.blocking, "blocking_reason": v.blocking_reason,
                 "strengths": v.strengths[:3], "weaknesses": v.weaknesses[:3], "verdict": v.verdict, "summary": v.summary}
     except Exception as e:  # noqa: BLE001 - un juge en panne n'arrête pas le panel
@@ -346,13 +375,25 @@ def aggregate(results: list[dict]) -> dict:
 
 
 # ---------- Corrections ----------
-def _digits(s: str) -> set[str]:
-    return set(re.findall(r"\d+", s or ""))
+NUM = re.compile(r"\d+(?:[.,]\d+)?")
 
 
-def apply_corrections(plan: dict, results: list[dict], log: Log = print) -> list[dict]:
-    """Applique au plan (dict modifié sur place) les retraits voulus par la majorité et les corrections de
-    mise en forme sûres. Renvoie la liste des changements appliqués (pour le rapport)."""
+def _nums(s: str) -> set[str]:
+    return {n.replace(",", ".") for n in NUM.findall(s or "")}
+
+
+def source_numbers(evidence: dict | None) -> set[str]:
+    """Tous les nombres présents dans les sources (prix, dates, numéros...) : seule origine permise d'un chiffre corrigé."""
+    if not evidence:
+        return set()
+    txt = " ".join(f"{s.get('title', '')} {s.get('text', '')}" for s in evidence.get("sources", []))
+    txt += " " + " ".join(str(v) for v in (evidence.get("contact") or {}).values())
+    return _nums(txt)
+
+
+def apply_corrections(plan: dict, results: list[dict], log: Log = print, evidence: dict | None = None) -> list[dict]:
+    """Applique au plan (dict modifié sur place) les retraits voulus par la majorité, les faits corrigés d'après
+    les sources et les corrections de mise en forme. Renvoie la liste des changements appliqués (rapport)."""
     ok = [r for r in results if r.get("ok")]
     need = majority(len(ok))
     sections = plan.get("sections", [])
@@ -385,8 +426,10 @@ def apply_corrections(plan: dict, results: list[dict], log: Log = print) -> list
             applied.append({"action": "retrait rubrique", "target": t, "title": sections[si].get("title", ""),
                             "judges": sorted(v["judges"]), "reason": v["reasons"][0]})
 
-    # 2. mise en forme : remplacement exact, refusé s'il ajoute un chiffre (= un fait) absent du texte d'origine.
+    # 2. faits faux et mise en forme : remplacement exact. Un chiffre nouveau n'est accepté que s'il figure
+    # dans les sources (correction d'un prix faux) ; sinon c'est un fait inventé : refusé.
     # Une seule correction par champ, celle du premier juge du panel qui en propose une valable.
+    known = source_numbers(evidence)
     done: set[tuple] = set()
     for r in ok:
         for f in r.get("fixes", []):
@@ -403,11 +446,12 @@ def apply_corrections(plan: dict, results: list[dict], log: Log = print) -> list
                 continue
             if not new and f["field"] == "title":
                 continue
-            if _digits(new) - _digits(find):
-                continue  # un chiffre nouveau = un fait inventé : refusé
+            added = _nums(new) - _nums(find)
+            if added - known:
+                continue  # chiffre absent des sources = fait inventé : refusé
             item[f["field"]] = old.replace(find, new, 1)
             done.add(key)
-            applied.append({"action": "mise en forme", "target": f["target"], "field": f["field"],
+            applied.append({"action": "fait corrigé" if added else "mise en forme", "target": f["target"], "field": f["field"],
                             "before": _cut(find, 160), "after": _cut(new, 160), "judges": [r["id"]],
                             "reason": f.get("reason", "")})
 
@@ -477,7 +521,7 @@ def gate(rid: str, plan: dict, evidence: dict | None, log: Log = print, ask: Opt
         return plan, True
     log(f"  ⚖ Note avant corrections : {_summary_line(ag)}")
 
-    applied = apply_corrections(plan, results, log=log)
+    applied = apply_corrections(plan, results, log=log, evidence=evidence)
     report["corrections"] = applied
     if applied:
         log(f"  ✎ {len(applied)} correction(s) appliquée(s) au plan")
