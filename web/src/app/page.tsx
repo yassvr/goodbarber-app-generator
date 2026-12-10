@@ -144,13 +144,13 @@ export default function Home() {
           <p className="font-display text-lg font-bold tracking-tight">
             AppGen<span className="text-accent">.</span>
           </p>
-          <p className="text-xs uppercase tracking-[0.25em] text-on-hero/50">Agent · Web → App</p>
+          <p className="text-xs uppercase tracking-[0.25em] text-on-hero/90">Agent · Web → App</p>
         </div>
         {!started && (<>
         <h1 className="font-display mt-10 max-w-3xl text-4xl leading-[1.05] font-extrabold tracking-tight sm:text-6xl">
           Une présence en ligne<span className="text-accent"> → </span>une app mobile.
         </h1>
-        <p className="mt-4 max-w-2xl text-on-hero/70">
+        <p className="mt-4 max-w-2xl text-on-hero/90">
           Donnez un nom, un site ou un compte. L&apos;agent lit le web (site, réseaux, annuaires, presse, open data),
           comprend l&apos;activité et construit l&apos;app dans GoodBarber.
         </p>
@@ -170,19 +170,19 @@ export default function Home() {
           <div className="mt-5 space-y-5">
             {/* type deviné, modifiable */}
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-on-hero/60">{typePick ? "Type choisi :" : searching ? "L'agent cherche…" : "L'agent pense que c'est :"}</span>
+              <span className="text-on-hero/85">{typePick ? "Type choisi :" : searching ? "L'agent cherche…" : "L'agent pense que c'est :"}</span>
               <button type="button" onClick={() => setTypeOpen((o) => !o)}
                 className="flex items-center gap-2 rounded-full bg-on-hero/10 px-4 py-1.5 font-semibold ring-1 ring-accent/60 hover:bg-on-hero/15">
                 <span>{appType.icon}</span>{appType.label}<span className="text-accent">▾</span>
               </button>
-              <span className="text-on-hero/40">· rubriques visées : {appType.screens.join(", ")}</span>
+              <span className="text-on-hero/85">· rubriques visées : {appType.screens.join(", ")}</span>
             </div>
             {typeOpen && (
               <div className="flex flex-wrap gap-2">
                 {APP_TYPES.map((t) => (
                   <button type="button" key={t.id} onClick={() => { setTypePick(t.id); setTypeOpen(false); }}
                     className={`rounded-full px-3 py-1 text-sm ring-1 transition ${t.id === typeId
-                      ? "bg-accent font-semibold text-on-accent ring-accent" : "bg-on-hero/5 text-on-hero/80 ring-on-hero/15 hover:bg-on-hero/10"}`}>
+                      ? "bg-accent font-semibold text-on-accent ring-accent" : "bg-on-hero/5 text-on-hero/90 ring-on-hero/40 hover:bg-on-hero/10"}`}>
                     {t.icon} {t.label}
                   </button>
                 ))}
@@ -191,7 +191,7 @@ export default function Home() {
 
             {/* champs utiles pour ce type, tous facultatifs sauf le nom */}
             <div>
-              <p className="mb-2 text-xs uppercase tracking-widest text-on-hero/40">Aidez l&apos;agent à viser juste (facultatif)</p>
+              <p className="mb-2 text-sm font-semibold uppercase tracking-widest text-on-hero/85">Aidez l&apos;agent à viser juste (facultatif)</p>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {parsed.kind !== "name" && (
                   <DarkField label={`${appType.nameLabel} *`}>
@@ -210,7 +210,7 @@ export default function Home() {
                 </DarkField>
               </div>
             </div>
-            <div className="flex flex-wrap gap-5 text-sm text-on-hero/70">
+            <div className="flex flex-wrap gap-5 text-sm text-on-hero/90">
               <Toggle checked={dryRun} onChange={setDryRun} label="Tester sans publier" hint="l'app GoodBarber reste intacte" />
               <Toggle checked={fresh} onChange={setFresh} label="Repartir de zéro" hint="ignorer le cache" />
             </div>
@@ -229,11 +229,11 @@ export default function Home() {
               {STEPS.map((s, i) => (
                 <li key={s} className="text-center">
                   <div className={`h-1.5 rounded-full ${i < current ? "bg-brand" : i === current ? "animate-pulse bg-accent" : "bg-slate-200"}`} />
-                  <p className={`mt-2 text-xs ${i <= current ? "font-semibold text-fg" : "text-slate-400"}`}>{i < current ? "✓ " : ""}{s}</p>
+                  <p className={`mt-2 text-xs ${i <= current ? "font-semibold text-fg" : "text-slate-500"}`}>{i < current ? "✓ " : ""}{s}</p>
                 </li>
               ))}
             </ol>
-            <pre className="max-h-72 overflow-y-auto rounded-2xl bg-hero p-4 text-xs leading-relaxed whitespace-pre-wrap text-on-hero/80">
+            <pre className="max-h-72 overflow-y-auto rounded-2xl bg-hero p-4 text-xs leading-relaxed whitespace-pre-wrap text-on-hero/90">
               {lines.join("\n")}
             </pre>
             {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -267,15 +267,15 @@ export default function Home() {
 }
 
 const THEMES = [
+  { id: "terracotta", label: "Méditerranée", colors: ["#9e4224", "#ffcf6e", "#0d5c75"] },
+  { id: "editorial", label: "Éditorial", colors: ["#ffffff", "#111111", "#d4330a"] },
   { id: "maquis", label: "Corse maquis", colors: ["#0b1d22", "#f2b635", "#2f6b4f"] },
-  { id: "editorial", label: "Éditorial", colors: ["#ffffff", "#111111", "#ff4a1c"] },
   { id: "neon", label: "Agent néon", colors: ["#07070c", "#39ff88", "#8b6cff"] },
-  { id: "terracotta", label: "Méditerranée", colors: ["#b9532f", "#ffcf6e", "#0d5c75"] },
 ];
 
 /** Sélecteur de style de l'interface (aussi via ?theme=neon dans l'URL). */
 function ThemePicker() {
-  const [theme, setTheme] = useState("maquis");
+  const [theme, setTheme] = useState("terracotta");
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get("theme");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- lecture unique de l'URL au chargement
@@ -308,7 +308,7 @@ function ThemePicker() {
 
 function DarkField({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="block text-xs font-medium text-on-hero/60">
+    <label className="block text-sm font-semibold text-on-hero/90">
       {label}
       <div className="mt-1">{children}</div>
     </label>
@@ -318,12 +318,12 @@ function DarkField({ label, children }: { label: string; children: React.ReactNo
 function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint: string }) {
   return (
     <label className="flex cursor-pointer items-center gap-2">
-      <span className={`relative h-5 w-9 rounded-full transition ${checked ? "bg-accent" : "bg-on-hero/20"}`}>
+      <span className={`relative h-5 w-9 rounded-full transition ${checked ? "bg-accent" : "bg-on-hero/35"}`}>
         <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-[#fff] transition ${checked ? "left-4" : "left-0.5"}`} />
       </span>
       <input type="checkbox" className="sr-only" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span className="font-medium text-on-hero">{label}</span>
-      <span className="text-on-hero/40">({hint})</span>
+      <span className="text-on-hero/85">({hint})</span>
     </label>
   );
 }
@@ -363,12 +363,12 @@ function Radar({ name, items, running }: { name: string; items: Glimpse[]; runni
     <div className="rounded-[var(--r-xl)] bg-hero p-6 text-on-hero">
       <div className="flex items-baseline justify-between">
         <p className="font-display text-xl font-bold">L&apos;agent regarde…</p>
-        <p className="text-xs text-on-hero/50">{hosts.length} sites · {items.length} lectures</p>
+        <p className="text-xs text-on-hero/90">{hosts.length} sites · {items.length} lectures</p>
       </div>
       <div className="mt-4 grid gap-5 sm:grid-cols-[220px_1fr]">
-        <div className="relative mx-auto aspect-square w-[220px] overflow-hidden rounded-full bg-disk/60 ring-1 ring-on-hero/10">
+        <div className="relative mx-auto aspect-square w-[220px] overflow-hidden rounded-full bg-disk/60 ring-1 ring-on-hero/25">
           {[25, 50, 75].map((p) => (
-            <div key={p} className="absolute rounded-full ring-1 ring-on-hero/10" style={{ inset: `${p / 2}%` }} />
+            <div key={p} className="absolute rounded-full ring-1 ring-on-hero/25" style={{ inset: `${p / 2}%` }} />
           ))}
           {running && <div className="radar-sweep absolute inset-0 rounded-full" />}
           {hosts.map((h, i) => (
@@ -381,12 +381,12 @@ function Radar({ name, items, running }: { name: string; items: Glimpse[]; runni
         </div>
         <ul className="max-h-[220px] space-y-1.5 overflow-hidden text-sm">
           {items.slice(-9).reverse().map((g, i) => (
-            <li key={`${g.label}-${i}`} className={`flex items-center gap-2 truncate ${i === 0 ? "text-on-hero" : "text-on-hero/50"}`}>
+            <li key={`${g.label}-${i}`} className={`flex items-center gap-2 truncate ${i === 0 ? "text-on-hero" : "text-on-hero/90"}`}>
               <span className="w-4 text-center text-accent">{GLIMPSE_ICON[g.kind]}</span>
               <span className="truncate">{g.kind === "search" ? `« ${g.label} »` : g.host ?? g.label}</span>
             </li>
           ))}
-          {items.length === 0 && <li className="text-on-hero/40">Démarrage…</li>}
+          {items.length === 0 && <li className="text-on-hero/85">Démarrage…</li>}
         </ul>
       </div>
     </div>
