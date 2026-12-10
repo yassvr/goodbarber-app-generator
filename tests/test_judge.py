@@ -142,3 +142,12 @@ def test_wrong_price_fixed_from_sources(env):
     assert plan["sections"][1]["items"][0]["price"] == "49,90 €/semaine"
     assert plan["sections"][1]["items"][1]["title"].startswith("U Fornu (Bastia)")  # 75 absent des sources : refusé
     assert [a["action"] for a in applied] == ["fait corrigé"]
+
+
+def test_open_model_judge_uses_qwen(env, monkeypatch):
+    monkeypatch.setattr(judge, "_GROQ_IDS", ["allam-2-7b", "meta-llama/llama-prompt-guard-2-86m", "openai/gpt-oss-120b",
+                                             "openai/gpt-oss-safeguard-20b", "qwen/qwen3.8-27b", "whisper-large-v3"])
+    from gbgen import config
+    monkeypatch.setattr(config, "JUDGE_LLAMA_MODEL", "llama-3.3-70b-versatile")  # absent du catalogue
+    j = next(x for x in judge.panel() if x["id"] == "llama")
+    assert j["model"] == "qwen/qwen3.8-27b" and j["label"] == "Qwen3.8 27B (Groq)"
