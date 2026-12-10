@@ -599,35 +599,51 @@ class McpPublisher:
         sec = pick(sections_of(data) if ok else [])  # réponses brutes : runs/<id>/mcp_debug.json
         return (ids_of(sec) if sec else []), sid
 
-    async def clean_previous(self, ctype: str, cats: list[int], sid: int | None, keep_titles: set[str], label: str) -> None:
-        """Retire d'une rubrique les contenus laissés par les runs précédents (titres absents du plan actuel),
-        ceux en écriture non latine et les titres de remplissage. Galeries : suppression ; sinon brouillon."""
-        ok, data = await self.gb.call("content_get", {**self.app, "type": ctype, "status": "published", "per_page": 100})
-        if not ok:
-            return
-        nested = {id(c) for d in walk(data) for k in ("categories", "category", "section")
-                  for c in (d.get(k) if isinstance(d.get(k), list) else [d.get(k)]) if isinstance(c, dict)}
-        n = 0
-        for d in walk(data):
-            if id(d) in nested or not isinstance(d.get("title"), str):
-                continue
-            cid = as_int(d.get("content_id") or d.get("id"))
-            if not cid:
-                continue
-            d_cats = {as_int(c.get("id") if isinstance(c, dict) else c) for c in (d.get("category_ids") or d.get("categories") or [])}
-            d_sid = as_int(d.get("section_id"))
-            if not ((cats and d_cats & set(cats)) or (sid and d_sid == sid)):
-                continue  # contenu d'une autre rubrique
-            t = d["title"].strip()
-            if norm(t) in keep_titles and not NON_LATIN.search(t) and not PLACEHOLDER_TITLE.match(t):
-                continue
-            if ctype == "photo":
-                ok2, _ = await self.gb.call("content_remove", {**self.app, "type": "photo", "content_id": cid})
-            else:
-                ok2, _ = await self.gb.call("content_change", {**self.app, "type": ctype, "content_id": cid, "status": "draft"})
-            n += ok2
-        if n:
-            self.step(f"{label} : anciens contenus", True, f"{n} retiré(s)")
+    async def clean_all(self) -> None:
+        """Toute l'app : retire les contenus publiés qui ne viennent pas du plan actuel (runs précédents,
+        homonymes, modèle), les titres de remplissage ou en écriture étrangère, et les doublons d'un même titre.
+        Galeries : suppression ; articles, vidéos, événements, lieux : brouillon."""
+        keep = {norm(it.title[:250]) for s in self.plan.sections for it in s.items if it.title}
+        keep |= {norm(self.plan.app_name)}
+        for ctype in ("article", "video", "event", "photo", "map"):
+            items: dict[int, str] = {}
+            for page_no in range(1, 11):
+                args = {**self.app, "type": ctype, "status": "published", "per_page": 100, "page": page_no}
+                ok, data = await self.gb.call("content_get", args)
+                if not ok and page_no == 1:  # « page » refusé : une seule page de 100
+                    args.pop("page")
+                    ok, data = await self.gb.call("content_get", args)
+                    page_no = 10
+                if not ok:
+                    break
+                nested = {id(c) for d in walk(data) for k in ("categories", "category", "section", "author")
+                          for c in (d.get(k) if isinstance(d.get(k), list) else [d.get(k)]) if isinstance(c, dict)}
+                new = 0
+                for d in walk(data):
+                    if id(d) in nested or not isinstance(d.get("title"), str) or ("category_id" in d and "content_id" not in d):
+                        continue
+                    cid = as_int(d.get("content_id") or d.get("id"))
+                    if cid and cid not in items:
+                        items[cid] = d["title"].strip()
+                        new += 1
+                if new < 100:
+                    break
+            kept_titles: set[str] = set()
+            n = 0
+            for cid in sorted(items, reverse=True):  # le plus récent d'un titre est gardé, les doublons partent
+                t = items[cid]
+                ok_title = norm(t) in keep and not NON_LATIN.search(t) and not PLACEHOLDER_TITLE.match(t)
+                if ok_title and norm(t) not in kept_titles:
+                    kept_titles.add(norm(t))
+                    continue
+                if ctype == "photo":
+                    ok2, _ = await self.gb.call("content_remove", {**self.app, "type": "photo", "content_id": cid})
+                else:
+                    ok2, _ = await self.gb.call("content_change", {**self.app, "type": ctype, "content_id": cid,
+                                                                   "status": "draft"})
+                n += ok2
+            if items:
+                self.step(f"nettoyage {ctype}", True, f"{len(items)} publié(s), {n} retiré(s), {len(kept_titles)} gardé(s)")
 
     def status_for(self, it: ContentItem) -> str:
         return config.GOODBARBER_GENERATED_STATUS if it.generated else "published"
@@ -667,7 +683,6 @@ class McpPublisher:
         if not ctype:
             return
         cats, sid = await self.ensure_categories(ctype, page)
-        await self.clean_previous(ctype, cats, sid, {norm(it.title[:250]) for it in items}, s.title)
         if ctype == "photo":
             name = norm(self.plan.app_name)
             good = [it for it in items if usable_image(it.image_url) and not BOILERPLATE.search(it.title)
@@ -677,8 +692,12 @@ class McpPublisher:
                 if it.image_url in seen_img:
                     continue
                 seen_img.add(it.image_url)
-                t = "" if it.title.startswith("og:") else it.title[:250]
-                photos.append({"image": it.image_url, "title": t or self.plan.app_name, "description": (it.summary or "")[:500]})
+                t = ("" if it.title.startswith("og:") else it.title[:240]) or self.plan.app_name
+                base, k = t, 2
+                while norm(t) in {norm(x["title"]) for x in photos}:  # titres uniques (le nettoyage garde un par titre)
+                    t, k = f"{base} ({k})", k + 1
+                it.title = t
+                photos.append({"image": it.image_url, "title": t, "description": (it.summary or "")[:500]})
             if not sid:
                 self.step(f"galerie {s.title}", False, "section photo introuvable")
                 return
@@ -943,9 +962,17 @@ class McpPublisher:
             return title if ("title" in key or "titre" in key or "header" in key) and isinstance(o.get("current"), str) \
                 and o.get("current") != title else None
         n = await self.apply_options(tgt, opts, pick, "titre de l'accueil") if opts else 0
-        if not n:  # pas d'option de texte lue : on tente le nom de la page d'accueil
-            await self.call("myapp_change", {"target": tgt, "changes": [{"intent": "name", "value": title}]},
-                            "titre de l'accueil", quiet_ok=True)
+        if n:
+            return
+        # « name » renomme l'app : la page d'accueil se renomme avec l'intent page_set (forme essayée tour à tour)
+        for ch in ({"intent": "page_set", "item": "name", "value": title},
+                   {"intent": "page_set", "value": {"name": title}},
+                   {"intent": "page_set", "value": title}):
+            ok, data2 = await self.gb.call("myapp_change", {**self.app, "target": tgt, "changes": [ch]})
+            if ok:
+                self.step("titre de l'accueil", True, title)
+                return
+        self.step("titre de l'accueil", False, data2)
 
     async def home_layout(self) -> None:
         """Accueil façon vraie app : héros (nom, photo, accroche, bouton) en haut, nos rubriques, mentions en bas."""
@@ -1120,6 +1147,7 @@ class McpPublisher:
                                                  "changes": [{"intent": "link", "value": {"url": self.plan.input.url}}]},
                                 f"lien {s.title}")
             await self.fill(s, page)
+        await self.clean_all()
         await self.unpublish_sensitive()
         if config.GOODBARBER_HIDE_TEMPLATE:
             await self.hide_template()
