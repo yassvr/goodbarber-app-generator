@@ -72,15 +72,18 @@ def _parse_lenient(model: Type[T], text: str) -> T:
 
 
 KEYS = {"anthropic": lambda: config.ANTHROPIC_API_KEY, "gemini": lambda: config.GOOGLE_API_KEY,
-        "groq": lambda: config.GROQ_API_KEY, "openai": lambda: config.OPENAI_API_KEY}
+        "groq": lambda: config.GROQ_API_KEY, "openai": lambda: config.OPENAI_API_KEY,
+        "openrouter": lambda: config.OPENROUTER_API_KEY}
 # services compatibles OpenAI : (clé, adresse, modèle)
 COMPAT = {"openai": lambda: (config.OPENAI_API_KEY, config.OPENAI_BASE_URL, config.OPENAI_MODEL),
-          "groq": lambda: (config.GROQ_API_KEY, config.GROQ_BASE_URL, config.GROQ_MODEL)}
+          "groq": lambda: (config.GROQ_API_KEY, config.GROQ_BASE_URL, config.GROQ_MODEL),
+          "openrouter": lambda: (config.OPENROUTER_API_KEY, config.OPENROUTER_BASE_URL,
+                                 (openrouter_models() or ["openrouter/free"])[0])}
 
 
 def providers() -> list[str]:
     """Fournisseurs disponibles, le principal d'abord (Claude si sa clé est là), puis les secours (Groq, Gemini, OpenAI)."""
-    have = [p for p in ("anthropic", "groq", "gemini", "openai") if KEYS[p]()]
+    have = [p for p in ("anthropic", "groq", "openrouter", "gemini", "openai") if KEYS[p]()]
     forced = (config.LLM_PROVIDER or "").lower()
     if forced in have:
         have.remove(forced)
@@ -259,8 +262,36 @@ def prompt_chars(model: Type[BaseModel], system: str, mdl: str, max_tokens: int)
     return groq_budget(mdl, system, schema, max_tokens)[0]
 
 
+_OR_FREE: list[str] | None = None
+OR_SKIP = re.compile(r"guard|embed|vision|-vl\b|coder|tts|whisper|audio|image|ocr|toolcall|\b[0-3](\.\d)?b\b", re.I)
+OR_PREFER = ("deepseek", "qwen", "llama-4", "gpt-oss", "glm", "kimi", "mistral", "llama", "gemma")
+
+
+def openrouter_models() -> list[str]:
+    """Modèles OpenRouter essayés dans l'ordre : ceux du .env, puis les meilleurs modèles gratuits du moment
+    (GET /models, lu une fois). Le catalogue gratuit change souvent : rien n'est figé dans le code."""
+    global _OR_FREE
+    if _OR_FREE is None:
+        _OR_FREE = []
+        try:
+            import httpx
+            r = httpx.get(f"{config.OPENROUTER_BASE_URL}/models", timeout=15)
+            r.raise_for_status()
+            free = [m for m in r.json().get("data", []) if str(m.get("id", "")).endswith(":free")
+                    and not OR_SKIP.search(m["id"])]
+            rank = lambda m: (next((k for k, p in enumerate(OR_PREFER) if p in m["id"].lower()), len(OR_PREFER)),  # noqa: E731
+                              -int(m.get("context_length") or 0))
+            _OR_FREE = [m["id"] for m in sorted(free, key=rank)][:4]
+        except Exception as e:  # noqa: BLE001
+            log_error("openrouter liste des modèles", repr(e))
+    mine = [m.strip() for m in f"{config.OPENROUTER_MODEL},{config.OPENROUTER_FALLBACK_MODELS}".split(",") if m.strip()]
+    return list(dict.fromkeys(mine + _OR_FREE))
+
+
 def _openai_models(name: str) -> list[str]:
     """Modèles essayés dans l'ordre pour un service compatible OpenAI (Groq : modèle principal puis secours)."""
+    if name == "openrouter":
+        return openrouter_models()[:3] or ["openrouter/free"]
     if name == "groq":
         extra = [m.strip() for m in config.GROQ_FALLBACK_MODELS.split(",") if m.strip()]
         return list(dict.fromkeys([config.GROQ_MODEL] + extra))

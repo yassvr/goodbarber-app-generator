@@ -36,11 +36,17 @@ GROQ_TPM = int(os.getenv("GROQ_TPM", "8000"))
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 
 # Mistral (offre gratuite « Experiment », clé sur console.mistral.ai) : juge IA
+# OpenRouter (API compatible OpenAI) : modèles gratuits « :free ». Vide = le meilleur modèle gratuit du moment
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "")
+OPENROUTER_FALLBACK_MODELS = os.getenv("OPENROUTER_FALLBACK_MODELS", "")
+JUDGE_OPENROUTER_MODEL = os.getenv("JUDGE_OPENROUTER_MODEL", "")
 MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY", "")
 MISTRAL_BASE_URL = os.getenv("MISTRAL_BASE_URL", "https://api.mistral.ai/v1").rstrip("/")
 
 # LLM-as-a-judge : panel de juges gratuits (ceux dont la clé manque sont ignorés)
-JUDGES = os.getenv("JUDGES", "claude,gemini,llama,mistral,gptoss")
+JUDGES = os.getenv("JUDGES", "claude,gemini,llama,mistral,gptoss,openrouter")
 JUDGE_CLAUDE_MODEL = os.getenv("JUDGE_CLAUDE_MODEL", "claude-haiku-5-5")  # juge Claude (économique)
 JUDGE_GEMINI_MODEL = os.getenv("JUDGE_GEMINI_MODEL", GEMINI_MODEL)
 # second juge Groq : un modèle ouvert (Qwen, Llama...) ; s'il n'est pas servi, le meilleur disponible est pris

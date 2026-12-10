@@ -95,11 +95,14 @@ PANEL_DEFAULT = [
     ("llama", "Modèle ouvert (Groq)", "groq", lambda: config.JUDGE_LLAMA_MODEL),
     ("mistral", "Mistral", "mistral", lambda: config.JUDGE_MISTRAL_MODEL),
     ("gptoss", "GPT-OSS (Groq)", "groq", lambda: config.JUDGE_GPTOSS_MODEL),
+    ("openrouter", "OpenRouter", "openrouter",
+     lambda: config.JUDGE_OPENROUTER_MODEL or ((llm.openrouter_models() or ["openrouter/free"])[0]
+                                               if config.OPENROUTER_API_KEY else "openrouter/free")),
 ]
-KEYS = {"anthropic": lambda: config.ANTHROPIC_API_KEY, "gemini": lambda: config.GOOGLE_API_KEY, "groq": lambda: config.GROQ_API_KEY,
+KEYS = {"openrouter": lambda: config.OPENROUTER_API_KEY, "anthropic": lambda: config.ANTHROPIC_API_KEY, "gemini": lambda: config.GOOGLE_API_KEY, "groq": lambda: config.GROQ_API_KEY,
         "mistral": lambda: config.MISTRAL_API_KEY}
-BASES = {"groq": lambda: config.GROQ_BASE_URL, "mistral": lambda: config.MISTRAL_BASE_URL}
-KEY_NAMES = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GOOGLE_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY"}
+BASES = {"openrouter": lambda: config.OPENROUTER_BASE_URL, "groq": lambda: config.GROQ_BASE_URL, "mistral": lambda: config.MISTRAL_BASE_URL}
+KEY_NAMES = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "gemini": "GOOGLE_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY"}
 
 
 _GROQ_IDS: list[str] | None = None
@@ -170,7 +173,8 @@ def pretty_model(model: str, prov: str) -> str:
     name = " ".join(words)
     name = name[:1].upper() + name[1:]
     name = name.replace("Gpt oss", "GPT-OSS").replace("GPT OSS", "GPT-OSS")
-    return f"{name} ({'Groq' if prov == 'groq' else prov.title()})"
+    name = name.replace(":free", "")
+    return f"{name} ({ {'groq': 'Groq', 'openrouter': 'OpenRouter'}.get(prov, prov.title()) })"
 
 
 def panel(only: list[str] | None = None) -> list[dict]:
@@ -182,7 +186,7 @@ def panel(only: list[str] | None = None) -> list[dict]:
             continue
         ok = bool(KEYS[prov]())
         model = _resolve_model(jid, prov, mdl()) if ok else mdl()
-        if prov == "groq" and ok:
+        if prov in ("groq", "openrouter") and ok:
             label = pretty_model(model, prov)  # le vrai modèle utilisé (Qwen, Llama...)
         out.append({"id": jid, "label": label, "provider": prov, "model": model, "available": ok, "key": KEY_NAMES[prov]})
     return out
@@ -294,7 +298,8 @@ def _ask(judge: dict, dossier: str) -> Verdict:
         fb = [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]
         return llm._structured_gemini(Verdict, SYSTEM, dossier, 8000, models=list(dict.fromkeys([mdl] + fb)),
                                       temperature=1.0 if "gemini-3" in mdl else 0.1)
-    models = _groq_candidates(judge["id"], mdl) if prov == "groq" else [mdl]
+    models = _groq_candidates(judge["id"], mdl) if prov == "groq" else \
+        list(dict.fromkeys([mdl] + llm.openrouter_models())) if prov == "openrouter" else [mdl]
     last: Exception | None = None
     for m in models[:5]:
         try:
@@ -305,7 +310,9 @@ def _ask(judge: dict, dossier: str) -> Verdict:
             return out
         except Exception as e:  # noqa: BLE001
             last = e
-            if not re.search(r"HTTP 404|model_not_found|does not exist|decommissioned|HTTP 400.*model", str(e), re.I):
+            # modèle retiré ; sur OpenRouter, un modèle gratuit saturé (429) passe aussi au suivant
+            if not re.search(r"HTTP 404|model_not_found|does not exist|decommissioned|HTTP 400.*model"
+                             + (r"|429|quota|50\d" if prov == "openrouter" else ""), str(e), re.I):
                 raise
             llm.log_error(f"juge {judge['id']}", f"modèle {m} indisponible, essai du suivant")
     raise last or RuntimeError("aucun modèle")
