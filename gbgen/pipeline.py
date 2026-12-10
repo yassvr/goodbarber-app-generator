@@ -157,6 +157,9 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
                    identity=ident, sections=sections, warnings=warnings,
                    evidence_summary={"sources": kinds, "images": len(ev.images), "socials": ev.socials,
                                      "contact": ev.contact, "urls": [s.url for s in ev.sources if s.url][:30]})
+    # règles de design (couleurs, longueurs de texte, doublons de rubriques, nombre de rubriques)
+    from . import design_rules
+    design_rules.enforce(plan, log=log)
     cache.save(rid, "app_plan", plan.model_dump())
     (cache.run_dir(rid) / "preview.html").write_text(render_preview(plan), encoding="utf-8")
 
@@ -179,6 +182,10 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     # nettoyage final (après l'IA et les juges) : entités HTML, doublons, photos de pages tierces
     from .content_filter import tidy_plan
     tidy_plan(plan, ev, log=log)
+    design_rules.enforce(plan, log=log)  # les corrections des juges respectent aussi les règles
+    for w in design_rules.audit(plan):
+        if w not in plan.warnings:
+            plan.warnings.append(w)
     cache.save(rid, "app_plan", plan.model_dump())
 
     # 6. GoodBarber

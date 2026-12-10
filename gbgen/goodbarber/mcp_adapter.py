@@ -170,8 +170,7 @@ NON_LATIN = re.compile(r"[\u0370-\u03FF\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u
 
 
 # ids des rubriques métier (gbgen/ai/fallback.TEMPLATES) : mises en avant dans le héros et la barre d'onglets
-CORE_IDS = {"pricing", "planning", "trial", "hours", "coachs", "menu", "booking", "rooms", "services", "activities",
-            "products", "join", "care", "program", "tickets", "practical", "dates", "collections", "story"}
+from ..design_rules import CORE_IDS  # noqa: E402 - rubriques métier, définies avec les règles de design
 
 
 def sections_of(data: Any) -> list[dict]:
@@ -239,6 +238,25 @@ def on_color(bg: str) -> str:
     return "#FFFFFF" if luminance(bg) < 0.4 else "#111111"
 
 
+# zones colorées par la marque : leur texte est réglé par la palette (blanc sur la marque), pas par le garde-fou
+_BRAND_ZONES = re.compile(r"header|button|bouton|navigation|nav\b|tab|badge|cta|toolbar|status", re.I)
+
+
+def guard_color(item: str, current: Any, text: str = "#1F2328") -> str | None:
+    """Garde-fou des règles de design pour une couleur du modèle que notre palette ne remplace pas :
+    un fond de lecture coloré devient blanc, un texte peu lisible sur blanc devient quasi-noir. None = on garde."""
+    from ..design_rules import CONTRAST_TEXT, light_neutral, valid_hex
+    from ..identity import contrast
+    if not isinstance(current, str) or not valid_hex(current) or _BRAND_ZONES.search(item):
+        return None
+    key = item.lower()
+    if "background" in key or "fond" in key:
+        return "#FFFFFF" if not light_neutral(current) else None
+    if any(k in key for k in ("text", "title", "subtitle", "link", "font", "date", "summary")):
+        return text if contrast(current, "#FFFFFF") < CONTRAST_TEXT else None
+    return None
+
+
 def geocode(query: str) -> tuple[float, float, str] | None:
     """Coordonnées d'un lieu par OpenStreetMap (Nominatim). None si introuvable."""
     import httpx
@@ -266,6 +284,7 @@ def is_public_url(u: str | None) -> bool:
 
 
 _IMG_OK: dict[str, bool] = {}
+_IMG_SIZE: dict[str, tuple[int, int]] = {}  # url -> (largeur, hauteur), lu par usable_image
 
 
 BADGE_URL = re.compile(r"app-?store|google-?play|play\.google|badge|logo|banner|bandeau|download|telecharg|disponible|"
@@ -281,7 +300,8 @@ def looks_like_photo(raw: bytes) -> bool:
         from PIL import Image
         im = Image.open(io.BytesIO(raw))
         w, h = im.size
-        if w < 320 or h < 200 or not (0.45 <= w / h <= 2.4):
+        from ..design_rules import image_ok
+        if not image_ok(w, h):  # règles de design : taille et format minimum
             return False
         small = im.convert("RGB").resize((48, 48)).quantize(colors=16)
         counts = sorted((c for c, _ in small.getcolors() or []), reverse=True)
@@ -310,6 +330,13 @@ def usable_image(u: str | None) -> bool:
                             if len(raw) > 4_000_000:
                                 break
                         ok = looks_like_photo(raw)
+                        try:
+                            import io
+
+                            from PIL import Image
+                            _IMG_SIZE[u] = Image.open(io.BytesIO(raw)).size
+                        except Exception:  # noqa: BLE001
+                            pass
         except Exception:  # noqa: BLE001 - injoignable : on ne l'envoie pas
             ok = False
     _IMG_OK[u] = ok
@@ -587,6 +614,9 @@ class McpPublisher:
                 continue
             if str(item) in mapping:
                 changes.append({"intent": "colors", "item": str(item), "detail": "color", "value": mapping[str(item)]})
+            elif (v := guard_color(str(item), d.get("current"), text)):
+                # couleur du modèle non reprise par notre palette (fond rose, texte rouge...) : rendue lisible
+                changes.append({"intent": "colors", "item": str(item), "detail": "color", "value": v})
         if changes:
             await self.change_batch({"scope": "app", "part": "palette"}, changes, "couleurs")
         else:
@@ -1064,8 +1094,11 @@ class McpPublisher:
                 if usable_image(it.image_url) and not (OTHER_PLACE.search(it.title) and name not in norm(it.title)):
                     cands.append((0 if s.type == SectionType.home else 1, it.image_url))
         if usable_image(self.plan.identity.logo_url):
-            cands.append((2, self.plan.identity.logo_url))
-        return sorted(cands)[0][1] if cands else None
+            cands.append((3, self.plan.identity.logo_url))
+        # règles de design : le héros est d'abord une photo paysage assez large (16:9 idéalement)
+        from ..design_rules import image_ok
+        cands = [(0 if image_ok(*_IMG_SIZE.get(u, (0, 0)), hero=True) else 1, r, u) for r, u in cands]
+        return sorted(cands)[0][2] if cands else None
 
     def hero_images(self, n: int) -> list[str]:
         first = self.hero_image()
@@ -1246,7 +1279,8 @@ class McpPublisher:
     async def block_colors(self, block_id: str, role: str) -> None:
         """Héros : voile sombre de la marque et textes blancs. Autres blocs : fond blanc, titres et textes foncés,
         liens et boutons à la couleur de la marque. Contraste vérifié (4,5:1)."""
-        from ..identity import contrast, darken, readable_on
+        from ..design_rules import safe_pair
+        from ..identity import darken, readable_on
         i = self.plan.identity
         pc = readable_on(i.primary)
         dark = readable_on(darken(pc, 0.55), ratio=7)
@@ -1271,8 +1305,8 @@ class McpPublisher:
                 if role == "hero":
                     return "#FFFFFF"
                 want = pc if "link" in key else (dark if "title" in key else text)
-                return want if contrast(want, bg) >= 4.5 else text
-            return None
+                return safe_pair(want, bg)
+            return guard_color(key, o.get("current"), text) if role != "hero" else None
         if opts:
             await self.apply_options(tgt, opts, pick, f"couleurs du bloc {block_id}")
 

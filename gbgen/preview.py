@@ -18,6 +18,7 @@ def _e(s) -> str:
 
 
 def render_preview(plan: AppPlan) -> str:
+    from .design_rules import text_on
     i = plan.identity
     tabs, pages = [], []
     for n, s in enumerate(plan.sections):
@@ -52,7 +53,7 @@ h2{{font-family:'{i.font_heading}',serif;color:{i.secondary};border-left:4px sol
 .card img{{width:100%;max-height:180px;object-fit:cover;display:block}} .c{{padding:10px 12px}}
 .card h3{{margin:0 0 4px;font-size:15px}} .card p{{font-size:13px;line-height:1.4;margin:4px 0}}
 .more{{color:{i.primary};font-weight:600;font-size:13px}} .why{{font-size:12px;color:#666}}
-.badge{{background:{i.accent};color:#000;font-size:10px;padding:1px 5px;border-radius:6px}}
+.badge{{background:{i.accent};color:{text_on(i.accent)};font-size:10px;padding:1px 5px;border-radius:6px}}
 nav{{display:flex;overflow-x:auto;background:{i.secondary};}}
 .tab{{flex:1;min-width:64px;color:#fff;text-decoration:none;text-align:center;padding:8px 4px;font-size:18px}}
 .tab span{{display:block;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}

@@ -564,6 +564,7 @@ const CRITERION_LABEL: Record<string, string> = {
   personnalisation: "Personnalisation",
   pertinence_rubriques: "Pertinence des rubriques",
   mise_en_forme: "Mise en forme",
+  regles_design: "Règles de design",
   coherence_ux: "Cohérence et UX",
 };
 

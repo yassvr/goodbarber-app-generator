@@ -25,7 +25,7 @@ from typing import Callable, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from . import cache, config
+from . import cache, config, design_rules
 from .ai import llm
 
 Log = Callable[[str], None]
@@ -45,6 +45,9 @@ CRITERIA: dict[str, str] = {
                         "pas un modèle générique interchangeable.",
     "pertinence_rubriques": "Pertinence des rubriques : les sections répondent aux besoins des publics cibles "
                             "du type d'activité, sans rubrique inutile ni manque évident.",
+    "regles_design": "Règles de design : palette courte (marque + accent + neutres) sur fond clair, contrastes lisibles "
+                     "(4,5:1), titres et textes courts, paragraphes de 3 phrases au plus, une rubrique par rôle, "
+                     "4 à 8 rubriques, galerie fournie, un seul appel à l'action par page (voir RÈGLES DE DESIGN).",
     "coherence_ux": "Cohérence et expérience : navigation logique, accueil engageant, identité visuelle "
                     "lisible et cohérente avec l'entité, images pertinentes.",
 }
@@ -225,7 +228,9 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
                 "qui diffère des sources est remplacé par la valeur exacte des sources (champ price, date, address, "
                 "title, summary ou body). Puis la mise en forme. `find` doit être copié EXACTEMENT depuis le dossier.\n"
                 "- suspect_facts : faits précis du plan introuvables dans les sources.\n"
-                "- blocking : true seulement si l'app entière est fausse (mauvaise entité, contenu inutilisable).\n\n")
+                "- blocking : true seulement si l'app entière est fausse (mauvaise entité, contenu inutilisable).\n"
+                "Les fixes de mise en forme suivent les RÈGLES DE DESIGN (titres courts, pas de pavé, pas de doublon).\n"
+                + design_rules.rules("couleurs", "textes", "structure") + "\n")
     head = [f"# ENTITÉ CHERCHÉE\nNom saisi : {p['input'].get('name')} | ville : {p['input'].get('city') or '?'}",
             f"Description du client : {_cut(p['input'].get('description') or '', 400) or '(aucune)'}"]
 
@@ -261,6 +266,11 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
             plan_lines.append(line)
     if p.get("warnings"):
         plan_lines.append("Avertissements du générateur : " + "; ".join(p["warnings"]))
+    try:  # mesures automatiques des règles de design (contrastes, écarts restants)
+        from .models import AppPlan
+        plan_lines.append("Contrôle automatique des règles de design : " + design_rules.audit_text(AppPlan.model_validate(p)))
+    except Exception:  # noqa: BLE001 - plan partiel (tests) : pas de mesure
+        pass
     plan_txt = "\n".join(plan_lines)
     # le plan a au plus 55 % de la place : les sources (au moins 30 %) ne sont jamais vidées
     fixed = len(consigne) + len("\n".join(head)) + 300
