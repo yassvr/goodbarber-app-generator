@@ -85,6 +85,9 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         log("4/5 Organisation des sections et du contenu")
         sections = design_sections(inp, ev, an, ident, log=log)
         cache.save(rid, "sections", [s.model_dump() for s in sections])
+    # rubriques incontournables du type (tarifs, planning...) quand une page source existe, même si l'IA les a oubliées
+    from .ai.fallback import ensure_core_sections
+    sections = ensure_core_sections(inp, ev, an.category_key, sections, log=log)
     log(f"   → {len(sections)} sections: {[s.title for s in sections]}")
 
     # Filtre : jamais de faits divers (décès, accidents, procès...) dans une app vitrine
@@ -105,8 +108,11 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     content = [x for x in plan.sections if x.type.value != "home" and x.items]
     if publish and not content:
         log("❌ Rien à publier : aucune rubrique n'a de contenu. L'app GoodBarber n'est pas modifiée.")
-        publish = False
-    if publish:
+        cache.clear(rid, ["goodbarber_result"])
+    elif not publish:
+        cache.clear(rid, ["goodbarber_result"])  # test sans publier : pas d'ancien aperçu GoodBarber affiché
+        log("5/5 GoodBarber : test sans publier, l'app GoodBarber n'est pas modifiée")
+    else:
         adapter = get_adapter()
         log(f"5/5 Création dans GoodBarber ({adapter.mode})")
         result = adapter.publish(plan, log=log)

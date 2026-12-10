@@ -73,4 +73,5 @@ export interface RunInput {
   app_type?: string;
   details?: Record<string, string>;
   fresh: boolean;
+  publish?: boolean;
 }

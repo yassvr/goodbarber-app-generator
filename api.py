@@ -31,6 +31,7 @@ DONE: dict[str, Optional[str]] = {}  # run_id -> None pendant l'exécution, "ok"
 
 class RunRequest(BusinessInput):
     fresh: bool = False
+    publish: bool = True  # False = « Tester sans publier » : plan + maquette, GoodBarber intact
 
 
 @app.post("/runs")
@@ -39,11 +40,11 @@ def start_run(req: RunRequest):
     if rid in DONE and DONE[rid] is None:
         return {"run_id": rid, "status": "already running"}
     LOGS[rid], DONE[rid] = [], None
-    inp = BusinessInput(**req.model_dump(exclude={"fresh"}))
+    inp = BusinessInput(**req.model_dump(exclude={"fresh", "publish"}))
 
     def work():
         try:
-            pipeline.run(inp, log=LOGS[rid].append, fresh=req.fresh, run_id=rid)
+            pipeline.run(inp, log=LOGS[rid].append, fresh=req.fresh, publish=req.publish, run_id=rid)
             DONE[rid] = "ok"
         except Exception as e:  # remonte les erreurs à l'interface
             LOGS[rid].append(f"✖ Erreur: {e!r}")

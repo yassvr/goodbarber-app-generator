@@ -32,6 +32,7 @@ export default function Home() {
   const [description, setDescription] = useState("");
   const [refs, setRefs] = useState("");
   const [fresh, setFresh] = useState(false);
+  const [dryRun, setDryRun] = useState(false); // « Tester sans publier » : l'app GoodBarber n'est pas modifiée
 
   const [running, setRunning] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
@@ -63,6 +64,7 @@ export default function Home() {
         app_type: appType.key ?? undefined,
         details,
         fresh,
+        publish: !dryRun,
       });
       const status = await streamRun(id, (l) => setLines((prev) => [...prev, l]));
       if (status !== "ok") throw new Error(status);
@@ -125,8 +127,12 @@ export default function Home() {
             <label className="flex items-center gap-2 text-sm text-slate-600">
               <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> Ignorer le cache
             </label>
+            <label className="flex items-center gap-2 text-sm text-slate-600">
+              <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} />
+              Tester sans publier <span className="text-xs text-slate-400">(l&apos;app GoodBarber reste intacte)</span>
+            </label>
             <button disabled={running} className="w-full rounded-xl bg-[#F46A6A] py-2.5 font-semibold text-white hover:bg-[#e25858] disabled:opacity-50">
-              {running ? "Génération en cours..." : "Générer l'app"}
+              {running ? "Génération en cours..." : dryRun ? "Générer (test sans publier)" : "Générer l'app"}
             </button>
           </form>
 

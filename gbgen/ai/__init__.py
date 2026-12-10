@@ -136,6 +136,8 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
            + ", ".join(t[1] for t in fallback.TEMPLATES.get(analysis.category_key, [])) + "."
            if fallback.TEMPLATES.get(analysis.category_key) else "")
         + type_hint(inp)
+        + ("\nCes rubriques métier sont obligatoires dès qu'une page source correspond (garde ces titres)."
+           if fallback.TEMPLATES.get(analysis.category_key) else "")
     )
     try:
         out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections

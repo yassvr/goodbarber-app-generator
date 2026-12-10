@@ -98,8 +98,12 @@ TEMPLATES = {
     "health": [("care", "Soins", "heart", "custom_page", r"soin|prestation|specialit|consultation", "Connaître les soins"),
                ("hours", "Horaires", "clock", "custom_page", r"horaire|ouverture|rendez", "Prendre rendez-vous")],
     "municipality": [("services", "Démarches", "file", "custom_page", r"demarche|etat.civil|service|urbanisme", "Faire ses démarches")],
-    "culture": [("program", "Programme", "calendar", "custom_page", r"programme|agenda|saison|exposition", "Voir le programme"),
-                ("tickets", "Billetterie", "tag", "custom_page", r"billet|tarif|ticket", "Acheter sa place")],
+    "culture": [("program", "Programme", "calendar", "custom_page", r"programme|agenda|saison|exposition|line.?up", "Voir le programme"),
+                ("tickets", "Billetterie", "tag", "custom_page", r"billet|tarif|ticket|pass", "Acheter sa place"),
+                ("practical", "Infos pratiques", "info", "custom_page", r"infos?.pratique|acces|venir|faq", "Préparer sa venue")],
+    "person": [("dates", "Concerts & dates", "calendar", "custom_page", r"concert|tournee|tour|dates|agenda|spectacle", "Voir les dates")],
+    "brand": [("collections", "Collections", "bag", "custom_page", r"collection|gamme|produit|boutique|shop", "Découvrir les produits"),
+              ("story", "Notre histoire", "info", "custom_page", r"histoire|savoir.faire|marque|about", "Connaître la marque")],
 }
 # pages de liste (pagination, catégories, tags) : jamais publiées telles quelles
 LISTING_RE = re.compile(r"/page/\d+|[?&]page=|/(category|categorie|tag|tags|author|auteur)/|/(blog|actualites?|news)/?$", re.I)
@@ -193,6 +197,56 @@ def _page_key(s) -> str:
     return _ascii(urlparse(s.url or "").path.replace("-", " ").replace("_", " ") + " " + s.title)
 
 
+def core_pages(inp: BusinessInput, ev: Evidence) -> list:
+    """Pages exploitables pour les rubriques métier : site officiel + liens saisis dans le formulaire."""
+    refs = set(inp.references)
+    return [s for s in ev.sources if s.url and not LISTING_RE.search(s.url)
+            and (s.kind == SourceKind.website or s.url in refs) and len(s.text or "") > 80]
+
+
+def core_sections(inp: BusinessInput, ev: Evidence, cat: str, pages: list | None = None,
+                  used: set | None = None) -> list[Section]:
+    """Rubriques incontournables du type (ex. salle de sport : tarifs, planning, coachs, essai),
+    créées seulement quand une page correspondante existe : le contenu vient de cette page."""
+    pages = core_pages(inp, ev) if pages is None else pages
+    used = set() if used is None else used
+    out = []
+    for sid, title, icon, typ, pattern, why in TEMPLATES.get(cat, []):
+        page = next((s for s in pages if s.url not in used and re.search(pattern, _page_key(s))), None)
+        if page:
+            used.add(page.url)
+            out.append(Section(id=sid, title=title, type=SectionType(typ), icon=icon,
+                               items=[ContentItem(title=title, body=clean_md(page.text)[:2500], source_url=page.url)], why=why))
+        elif sid == "hours" and ev.contact.get("hours"):
+            out.append(Section(id=sid, title=title, type=SectionType.custom_page, icon=icon,
+                               items=[ContentItem(title=title, body=ev.contact["hours"], source_url=inp.url)], why=why))
+    return out
+
+
+def ensure_core_sections(inp: BusinessInput, ev: Evidence, cat: str, out: list[Section], log=lambda *_: None) -> list[Section]:
+    """Après l'IA : ajoute les rubriques métier du type qu'elle a oubliées (si une page source existe)."""
+    # mot-clé du titre de la rubrique (tarif, plann, coach, essai, carte...) : l'IA l'a-t-elle déjà ?
+    pattern_of = {t[0]: next((w[:5] for w in re.findall(r"\w+", _ascii(t[1])) if len(w) > 3), t[0]) for t in TEMPLATES.get(cat, [])}
+    covered = {it.source_url for sec in out for it in sec.items if it.source_url}
+    added = []
+    for sec in core_sections(inp, ev, cat):
+        pat = pattern_of.get(sec.id, "")
+        present = any(re.search(pat, _ascii(x.title + " " + x.id)) for x in out) if pat else False
+        if sec.id == "hours":
+            present = present or any(re.search(r"horaire", _ascii(x.title)) for x in out)
+        src = sec.items[0].source_url if sec.items else None
+        if present or (src and src in covered and src != inp.url):
+            continue
+        if any(x.id == sec.id for x in out):
+            sec.id = f"{sec.id}-{cat}"
+        added.append(sec)
+    if added:
+        log(f"  + rubriques métier ajoutées : {[x.title for x in added]}")
+        pos = 1 + sum(1 for x in out[1:3] if x.type == SectionType.custom_page and re.search(r"propos|presentation|histoire", _ascii(x.title)))
+        out[pos:pos] = added
+    return out
+
+
 def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Section]:
     from ..sources.search import DIRECTORY_HOSTS, SOCIAL
     cat = analysis.category_key
@@ -217,15 +271,7 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
                            items=[ContentItem(title=about.title or "Qui sommes-nous", body=_first_sentences(about.text, 6, 1500)
                                               or clean_md(about.text)[:1500], source_url=about.url)], why="Présenter l'activité"))
     # sections métier propres à la catégorie, remplies avec la page correspondante du site
-    for sid, title, icon, typ, pattern, why in TEMPLATES.get(cat, []):
-        page = next((s for s in pages if s.url not in used and re.search(pattern, _page_key(s))), None)
-        if page:
-            used.add(page.url)
-            out.append(Section(id=sid, title=title, type=SectionType(typ), icon=icon,
-                               items=[ContentItem(title=title, body=clean_md(page.text)[:2500], source_url=page.url)], why=why))
-        elif sid == "hours" and ev.contact.get("hours"):
-            out.append(Section(id=sid, title=title, type=SectionType.custom_page, icon=icon,
-                               items=[ContentItem(title=title, body=ev.contact["hours"], source_url=inp.url)], why=why))
+    out.extend(core_sections(inp, ev, cat, pages, used))
     if pages:
         # actualités : uniquement des articles (pas les pages de liste /blog/page/2)
         news = [s for s in pages if s.url not in used and s.url != inp.url
