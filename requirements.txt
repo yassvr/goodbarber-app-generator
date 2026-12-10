@@ -11,3 +11,4 @@ pillow>=10
 python-dotenv>=1.0
 pytest>=8
 # optionnel, pour les sites très JS : pip install playwright && playwright install chromium
+qrcode>=7.4

@@ -987,3 +987,21 @@ async def publish_async(plan: AppPlan, log) -> dict:
 
 def publish(plan: AppPlan, log) -> dict:
     return run_async(publish_async(plan, log))
+
+
+async def _fresh_preview(app_id: str | None) -> str | None:
+    async with GoodBarberMCP() as gb:
+        args = {} if config.GOODBARBER_MCP_PER_APP or not app_id else {"app": str(app_id)}
+        ok, prev = await gb.call("myapp_get_preview", args)
+    if not ok:
+        return None
+    url = next((d.get("url") or d.get("preview_url") for d in walk(prev) if d.get("url") or d.get("preview_url")), None)
+    if not url:
+        m = re.search(r"https://\S+", prev if isinstance(prev, str) else json.dumps(prev))
+        url = m.group(0).rstrip("'\",}") if m else None
+    return url
+
+
+def fresh_preview_url(app_id: str | None = None) -> str | None:
+    """Nouveau lien d'aperçu (le jeton du lien expire au bout d'une heure)."""
+    return run_async(_fresh_preview(app_id))

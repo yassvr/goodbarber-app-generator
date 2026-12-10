@@ -41,3 +41,13 @@ export async function getSetup(runId: string): Promise<string> {
 
 export const previewUrl = (runId: string) => `${API_URL}/runs/${runId}/preview`;
 export const feedUrl = (runId: string, sectionId: string) => `${API_URL}/feeds/${runId}/${sectionId}.xml`;
+
+export type GbPreview = { published: boolean; url: string | null; error?: string };
+
+/** Lien du vrai aperçu GoodBarber (null si le run n'a pas été publié via le MCP). */
+export async function getGbPreview(runId: string): Promise<GbPreview> {
+  const r = await fetch(`${API_URL}/runs/${runId}/gbpreview`);
+  return r.ok ? r.json() : { published: false, url: null };
+}
+
+export const gbPreviewQr = (runId: string) => `${API_URL}/runs/${runId}/gbpreview-qr.svg`;

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { feedUrl, getPlan, getSetup, previewUrl, startRun, streamRun } from "@/lib/api";
+import { feedUrl, gbPreviewQr, getGbPreview, getPlan, getSetup, previewUrl, startRun, streamRun } from "@/lib/api";
+import type { GbPreview } from "@/lib/api";
 import type { AppPlan } from "@/lib/types";
 
 const STEPS = ["Sources", "Analyse", "Identité", "Sections", "GoodBarber"];
@@ -30,6 +31,7 @@ export default function Home() {
   const [plan, setPlan] = useState<AppPlan | null>(null);
   const [setup, setSetup] = useState("");
   const [tab, setTab] = useState<"overview" | "sections" | "goodbarber" | "logs">("overview");
+  const [gb, setGb] = useState<GbPreview | null>(null);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -37,6 +39,7 @@ export default function Home() {
     setLines([]);
     setError(null);
     setPlan(null);
+    setGb(null);
     try {
       const id = await startRun({
         name,
@@ -50,6 +53,9 @@ export default function Home() {
       if (status !== "ok") throw new Error(status);
       setPlan(await getPlan(id));
       setSetup(await getSetup(id));
+      const g = await getGbPreview(id);
+      setGb(g);
+      if (g.url) openGbPreview(g.url);
       setTab("overview");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -140,12 +146,56 @@ export default function Home() {
                 )}
                 {tab === "logs" && <SourcesView plan={plan} />}
               </div>
-              <iframe src={previewUrl(plan.run_id)} className="h-[840px] w-full rounded-2xl bg-slate-200" title="Aperçu" />
+              <PreviewPanel runId={plan.run_id} gb={gb} onRefresh={async () => setGb(await getGbPreview(plan.run_id))} />
             </div>
           )}
         </div>
       </div>
     </main>
+  );
+}
+
+/** Ouvre le vrai aperçu GoodBarber dans une fenêtre au format téléphone (GoodBarber interdit de l'intégrer dans un cadre). */
+function openGbPreview(url: string) {
+  window.open(url, "gbpreview", "width=430,height=900,left=40,top=40");
+}
+
+function PreviewPanel({ runId, gb, onRefresh }: { runId: string; gb: GbPreview | null; onRefresh: () => void }) {
+  if (gb?.url) {
+    return (
+      <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-emerald-600">Aperçu GoodBarber réel</p>
+          <p className="mt-1 text-sm text-slate-600">
+            L&apos;app a été créée dans GoodBarber. Son aperçu officiel s&apos;ouvre dans une fenêtre téléphone
+            (GoodBarber n&apos;autorise pas son intégration dans cette page).
+          </p>
+        </div>
+        <button onClick={() => openGbPreview(gb.url!)}
+          className="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-700">
+          Ouvrir l&apos;aperçu GoodBarber
+        </button>
+        <div className="flex flex-col items-center gap-2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={`${gbPreviewQr(runId)}?t=${encodeURIComponent(gb.url)}`} alt="QR code de l'aperçu" className="h-56 w-56" />
+          <p className="text-center text-xs text-slate-500">Scannez avec un téléphone pour voir l&apos;app en plein écran (lien valable 1 h).</p>
+        </div>
+        <button onClick={onRefresh} className="w-full text-xs text-slate-500 underline">Renouveler le lien</button>
+        <details className="text-sm text-slate-500">
+          <summary className="cursor-pointer">Voir la maquette générée (avant publication)</summary>
+          <iframe src={previewUrl(runId)} className="mt-2 h-[760px] w-full rounded-2xl bg-slate-200" title="Maquette" />
+        </details>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        Maquette générée{gb?.published === false ? " : l'app n'a pas été publiée dans GoodBarber (dry-run)" : ""}
+        {gb?.error ? ` : aperçu GoodBarber indisponible (${gb.error})` : ""}
+      </p>
+      <iframe src={previewUrl(runId)} className="h-[840px] w-full rounded-2xl bg-slate-200" title="Maquette" />
+    </div>
   );
 }
 

@@ -113,3 +113,60 @@ def feed(rid: str, section: str):
     if not p.exists():
         raise HTTPException(404)
     return FileResponse(p, media_type="application/rss+xml")
+
+
+# ---------- Vrai aperçu GoodBarber ----------
+# GoodBarber interdit d'afficher son aperçu dans un cadre d'un autre site (X-Frame-Options: DENY) :
+# le front l'ouvre donc dans une fenêtre au format téléphone, avec un QR code pour le voir sur un vrai
+# téléphone. Le lien contient un jeton valable 1 h, renouvelé via le MCP quand il a expiré.
+
+
+def _preview_valid(url: str | None) -> bool:
+    import base64
+    import json as _json
+    import re as _re
+    import time as _time
+    m = _re.search(r"#t=([^&]+)", url or "")
+    if not m:
+        return False
+    try:
+        payload = m.group(1).split(".")[1]
+        exp = _json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("exp", 0)
+        return exp - _time.time() > 120
+    except Exception:
+        return False
+
+
+@app.get("/runs/{rid}/gbpreview")
+def gb_preview(rid: str):
+    """{published, url}: lien de l'aperçu GoodBarber du run (renouvelé s'il a expiré)."""
+    res = cache.load(rid, "goodbarber_result") or {}
+    if res.get("mode") != "mcp":
+        return {"published": False, "url": None}
+    url = res.get("preview_url")
+    if not _preview_valid(url):
+        from gbgen.goodbarber.mcp_adapter import fresh_preview_url
+        try:
+            url = fresh_preview_url(res.get("app"))
+        except Exception as e:  # connexion expirée...
+            return {"published": True, "url": None, "error": str(e)[:300]}
+        if url:
+            res["preview_url"] = url
+            cache.save(rid, "goodbarber_result", res)
+    return {"published": True, "url": url}
+
+
+@app.get("/runs/{rid}/gbpreview-qr.svg")
+def gb_preview_qr(rid: str):
+    """QR code du lien d'aperçu, à scanner avec un téléphone (l'aperçu y prend tout l'écran)."""
+    info = gb_preview(rid)
+    if not info.get("url"):
+        raise HTTPException(404)
+    import io
+
+    import qrcode
+    import qrcode.image.svg
+    from fastapi.responses import Response
+    buf = io.BytesIO()
+    qrcode.make(info["url"], image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2).save(buf)
+    return Response(buf.getvalue(), media_type="image/svg+xml")
