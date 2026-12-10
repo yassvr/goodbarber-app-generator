@@ -49,8 +49,45 @@ CONTENT_TYPE = {"articles": "article", "events": "event", "map": "map",
 SOCIAL_PAGE = {"facebook": "facebook_link", "instagram": "instagram_link", "x": "x_link",
                "twitter": "x_link", "tiktok": "tiktok_link", "threads": "threads_link",
                "whatsapp": "whatsapp_link", "snapchat": "snapchat_link", "discord": "discord_link"}
+# Type d'entité -> mots-clés (catégorie, résumé, activités) ; sert au bouton d'accueil et au starter
+ENTITY = [
+    ("person", ("person", "chanteu", "artiste", "acteur", "actrice", "auteur", "écrivain", "influenceu", "sportif",
+                "athlète", "musicien", "humoriste", "personnalité", "élu", "député")),
+    ("municipality", ("municipality", "mairie", "commune", "municipal", "collectivité", "ville de")),
+    ("association", ("association", "assoc", "club", "ong", "non_profit", "bénévol", "fédération")),
+    ("brand", ("brand", "marque", "e-shop", "boutique en ligne", "créateur", "label")),
+    ("hospitality", ("restau", "café", "cafe", "bar", "brasserie", "pizzeria", "hôtel", "hotel", "camping", "gîte")),
+    ("shop", ("shop", "boutique", "magasin", "commerce", "épicerie", "artisan")),
+    ("culture", ("culture", "musée", "festival", "théâtre", "concert", "exposition")),
+    ("tourism", ("tourism", "touris", "visite", "excursion", "croisière")),
+]
+# Bouton du bandeau d'accueil selon l'entité : (libellé, cible préférée parmi phone / url / social / map / contact)
+CTA = {
+    "person": ("Me suivre", ("social", "url", "contact")),
+    "municipality": ("Contacter la mairie", ("phone", "contact", "url")),
+    "association": ("Nous rejoindre", ("url", "contact", "phone")),
+    "brand": ("Découvrir", ("url", "social", "contact")),
+    "hospitality": ("Réserver", ("phone", "url", "map")),
+    "shop": ("Nous rendre visite", ("map", "phone", "url")),
+    "culture": ("Programme", ("url", "contact", "phone")),
+    "tourism": ("Réserver", ("url", "phone", "contact")),
+    "default": ("Nous contacter", ("phone", "contact", "url")),
+}
+
+
+def entity_kind(plan: AppPlan) -> str:
+    txt = norm(" ".join([plan.profile.category, plan.profile.summary[:300], " ".join(plan.profile.activities),
+                         plan.input.description or ""]))
+    for kind, keys in ENTITY:
+        if any(k in txt for k in keys):
+            return kind
+    return "default"
+
+
 # Catégorie du profil -> starter GoodBarber (pour la création d'app)
-STARTER = [("restau", "restaurant"), ("bar", "restaurant"), ("café", "restaurant"),
+STARTER = [("chanteu", "content_creator"), ("artiste", "content_creator"), ("influenceu", "content_creator"),
+           ("person", "content_creator"), ("mairie", "internal_communication"), ("commune", "internal_communication"),
+           ("marque", "ecommerce"), ("brand", "ecommerce"),("restau", "restaurant"), ("bar", "restaurant"), ("café", "restaurant"),
            ("touris", "tourism"), ("hôtel", "tourism"), ("hotel", "tourism"), ("camping", "tourism"),
            ("assoc", "non_profit"), ("ong", "non_profit"), ("club", "non_profit"),
            ("école", "school"), ("ecole", "school"), ("formation", "online_courses"),
@@ -679,10 +716,26 @@ class McpPublisher:
                   if isinstance(b, dict)]
         pages = {str(p.get("id")): p for p in pages_of(data)}
         map_page = next((pid for pid, p in pages.items() if p.get("type") == "map" and pid in self.used_ids), None)
-        phone = (self.plan.evidence_summary or {}).get("contact", {}).get("phone")
+        contact_page = next((pid for pid, p in pages.items() if p.get("type") == "contact" and pid in self.used_ids), None)
+        ev = self.plan.evidence_summary or {}
+        phone = (ev.get("contact") or {}).get("phone")
+        social = next(iter((ev.get("socials") or {}).values()), None)
+        kind = entity_kind(self.plan)
+        cta_label, prefs = CTA.get(kind, CTA["default"])
+        targets = {"phone": {"phone": phone} if phone else None,
+                   "url": {"url": self.plan.input.url} if self.plan.input.url else None,
+                   "social": {"url": social} if social else None,
+                   "map": {"page": map_page} if map_page else None,
+                   "contact": {"page": contact_page} if contact_page else None}
+        cta_link = next((targets[k] for k in prefs if targets.get(k)), None) or next(
+            (v for v in targets.values() if v), None)
+        if cta_link and "phone" in cta_link and kind not in ("hospitality", "municipality"):
+            cta_label = "Appeler"
+        self.step("type d'entité", True, f"{kind} -> bouton « {cta_label} »")
         tagline = clean_text(self.plan.tagline or "")
         if not tagline or len(tagline) > 60:
-            tagline = " · ".join(x for x in (self.plan.profile.category.capitalize(), self.plan.input.city) if x)
+            cat = self.plan.profile.category if self.plan.profile.category not in ("default", "person") else ""
+            tagline = " · ".join(x for x in (cat.capitalize(), self.plan.input.city) if x) or self.plan.app_name
         # 1. héros : on réutilise le bloc « navigation » du modèle (slider) avec nos textes et photos
         hero = next((b for b in blocks if b.get("type") == "navigation"), None)
         if hero:
@@ -699,16 +752,13 @@ class McpPublisher:
                     return imgs[el_index.get(o.get("element"), 0) % len(imgs)]
                 if o["intent"] == "texts":
                     if "button" in lab or "bouton" in lab or "cta" in lab:
-                        return "Appeler" if phone else "Nous trouver"
+                        return cta_label
                     if "sub" in lab or "description" in lab or "text" in lab and "title" not in lab:
                         return tagline
                     if "title" in lab or "titre" in lab:
                         return self.plan.app_name
                 if o["intent"] == "link":
-                    if phone:
-                        return {"phone": phone}
-                    if map_page:
-                        return {"page": map_page}
+                    return cta_link
                 return None
             await self.apply_options(tgt, opts, pick, "héros de l'accueil")
         # 2. ordre : héros, nos rubriques (galerie, carte...), mentions légales à la fin

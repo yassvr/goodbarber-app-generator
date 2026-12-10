@@ -111,3 +111,13 @@ def test_sensitive_content_never_published():
     titles = [c[1].get("title") for c in gb.calls if c[0] == "content_add"]
     assert "Le chef meurt dans un accident" not in titles
     assert ("content_change", {"app": "123", "type": "article", "content_id": 55, "status": "draft"}) in gb.calls
+
+
+def test_entity_kind_is_generic():
+    from gbgen.goodbarber.mcp_adapter import entity_kind
+    cases = {"Chanteur corse": "person", "Mairie de la commune": "municipality", "Association sportive": "association",
+             "Marque de vêtements": "brand", "Brasserie du port": "hospitality", "": "default"}
+    for desc, kind in cases.items():
+        p = plan()
+        p.profile.category, p.profile.summary, p.input.description = "default", desc, desc
+        assert entity_kind(p) == kind, desc

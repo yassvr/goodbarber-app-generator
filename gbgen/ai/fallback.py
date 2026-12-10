@@ -23,6 +23,11 @@ KEYWORDS = {
     "media": ["journal", "actualité", "rédaction", "média"],
     "culture": ["musée", "festival", "concert", "théâtre", "exposition", "patrimoine"],
     "health": ["santé", "cabinet", "médecin", "kiné", "soin", "8690"],
+    "person": ["chanteur", "chanteuse", "artiste", "acteur", "actrice", "auteur", "autrice", "écrivain", "influenceur",
+               "influenceuse", "sportif", "sportive", "athlète", "musicien", "musicienne", "humoriste", "élu", "député",
+               "personnalité", "biographie", "né le", "née le", "carrière", "album"],
+    "brand": ["marque", "collection", "gamme", "e-shop", "boutique en ligne", "livraison offerte", "nos produits"],
+    "municipality": ["mairie", "commune", "municipal", "conseil municipal", "collectivité", "habitants", "état civil"],
 }
 
 
@@ -89,7 +94,8 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
                                   for i, a in enumerate(imgs[:12])], why="Montrer le lieu et les produits"))
     od = next((s for s in ev.sources if s.kind == SourceKind.open_data), None)
     addr = ev.contact.get("address")
-    if addr:
+    # pas de carte pour une personne (l'adresse trouvée serait celle d'une société homonyme)
+    if addr and analysis.category_key not in ("person", "brand"):
         out.append(Section(id="map", title="Nous trouver", type=SectionType.maps, icon="map-pin",
                            items=[ContentItem(title=inp.name, address=addr,
                                               lat=(od.data.get("lat") and float(od.data["lat"])) if od else None,
