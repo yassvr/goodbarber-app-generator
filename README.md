@@ -91,7 +91,7 @@ Rapport : `runs/<id>/judge.json` (plan avant corrections : `app_plan_brut.json`)
 | Juge | Clé (gratuite) | Modèle par défaut |
 |---|---|---|
 | Gemini | `GOOGLE_API_KEY` (aistudio.google.com) | `GEMINI_MODEL` |
-| Llama | `GROQ_API_KEY` (console.groq.com) | `meta-llama/llama-4-maverick-17b-128e-instruct`, ou le meilleur Llama servi par Groq |
+| Modèle ouvert (Qwen, Llama...) | `GROQ_API_KEY` (console.groq.com) | `qwen/qwen3.8-27b`, ou le meilleur modèle ouvert servi par Groq pour la clé |
 | GPT-OSS | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Mistral | `MISTRAL_API_KEY` (console.mistral.ai, offre Experiment) | `mistral-small-latest` |
 

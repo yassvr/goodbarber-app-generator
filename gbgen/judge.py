@@ -91,7 +91,7 @@ class Verdict(BaseModel):
 # (id, libellé, fournisseur, modèle par défaut) ; tous gratuits (avec limites de débit)
 PANEL_DEFAULT = [
     ("gemini", "Gemini", "gemini", lambda: config.JUDGE_GEMINI_MODEL),
-    ("llama", "Llama (Groq)", "groq", lambda: config.JUDGE_LLAMA_MODEL),
+    ("llama", "Modèle ouvert (Groq)", "groq", lambda: config.JUDGE_LLAMA_MODEL),
     ("mistral", "Mistral", "mistral", lambda: config.JUDGE_MISTRAL_MODEL),
     ("gptoss", "GPT-OSS (Groq)", "groq", lambda: config.JUDGE_GPTOSS_MODEL),
 ]
@@ -122,38 +122,54 @@ def _groq_models() -> list[str]:
         return _GROQ_IDS
 
 
-# modèles de secours essayés dans l'ordre si le modèle choisi répond 404 (retiré par Groq)
+# Second juge Groq (id « llama » pour compatibilité) : le meilleur modèle de discussion ouvert que la clé
+# peut utiliser, hors GPT-OSS (déjà juge). Groq change souvent son catalogue : on lit GET /models.
+NOT_CHAT = re.compile(r"guard|whisper|tts|orpheus|playai|distil|safeguard|compound", re.I)
+OPEN_PREFER = ("qwen", "llama-4-maverick", "70b", "llama-4-scout", "kimi", "deepseek", "llama", "mistral", "gemma")
 GROQ_FALLBACKS = {
-    "llama": ["meta-llama/llama-4-maverick-17b-128e-instruct", "meta-llama/llama-4-scout-17b-16e-instruct",
-              "llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+    "llama": ["qwen/qwen3.8-27b", "meta-llama/llama-4-maverick-17b-128e-instruct", "llama-3.3-70b-versatile"],
     "gptoss": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
 }
 
 
+def _family(jid: str, ids: list[str]) -> list[str]:
+    """Modèles de discussion servis par Groq pour ce juge, du préféré au moins bon."""
+    chat = [i for i in ids if not NOT_CHAT.search(i)]
+    if jid == "gptoss":
+        return sorted([i for i in chat if "gpt-oss" in i], key=lambda i: "120b" not in i)
+    fam = [i for i in chat if "gpt-oss" not in i]
+    rank = lambda i: next((k for k, p in enumerate(OPEN_PREFER) if p in i.lower()), len(OPEN_PREFER))  # noqa: E731
+    return sorted(fam, key=rank)
+
+
 def _groq_candidates(jid: str, first: str) -> list[str]:
-    """Modèle choisi, puis les modèles de la famille servis par Groq, puis les secours connus."""
+    """Modèle choisi, puis les autres modèles servis par Groq, puis les secours connus."""
     ids = _groq_models()
-    fam = [i for i in ids if ("llama" in i.lower() if jid == "llama" else "gpt-oss" in i)
-           and not re.search(r"guard|whisper|tts|safeguard", i, re.I)]
-    return list(dict.fromkeys([first] + fam + GROQ_FALLBACKS.get(jid, [])))
+    fam = _family(jid, ids)
+    rest = [m for m in GROQ_FALLBACKS.get(jid, []) if not ids or m in ids]
+    return list(dict.fromkeys(([first] if not ids or first in ids else []) + fam + rest)) or [first]
 
 
 def _resolve_model(jid: str, prov: str, mdl: str) -> str:
-    """Groq retire régulièrement des modèles : si celui configuré n'est plus servi, on prend le plus proche."""
+    """Si le modèle configuré n'est pas servi par Groq pour cette clé, on prend le meilleur disponible."""
     if prov != "groq" or not config.GROQ_API_KEY:
         return mdl
     ids = _groq_models()
     if not ids or mdl in ids:
         return mdl
-    if jid == "llama":
-        cands = [i for i in ids if "llama" in i.lower() and not re.search(r"guard|whisper|tts|8b", i, re.I)]
-        cands = cands or [i for i in ids if "llama" in i.lower() and not re.search(r"guard|whisper|tts", i, re.I)]
-        prefer = ("maverick", "70b", "scout")
-    else:
-        cands = [i for i in ids if "gpt-oss" in i and "safeguard" not in i]
-        prefer = ("120b",)
-    cands.sort(key=lambda i: next((k for k, p in enumerate(prefer) if p in i.lower()), len(prefer)))
-    return cands[0] if cands else mdl
+    fam = _family(jid, ids)
+    return fam[0] if fam else mdl
+
+
+def pretty_model(model: str, prov: str) -> str:
+    """« qwen/qwen3.8-27b » -> « Qwen3.8 27B (Groq) »."""
+    name = model.split("/")[-1]
+    name = re.sub(r"-(instruct|versatile|instant|preview)$", "", name)
+    words = [w.upper() if re.fullmatch(r"\d+(\.\d+)?[bm]|\d+e", w, re.I) else w for w in name.split("-")]
+    name = " ".join(words)
+    name = name[:1].upper() + name[1:]
+    name = name.replace("Gpt oss", "GPT-OSS").replace("GPT OSS", "GPT-OSS")
+    return f"{name} ({'Groq' if prov == 'groq' else prov.title()})"
 
 
 def panel(only: list[str] | None = None) -> list[dict]:
@@ -165,6 +181,8 @@ def panel(only: list[str] | None = None) -> list[dict]:
             continue
         ok = bool(KEYS[prov]())
         model = _resolve_model(jid, prov, mdl()) if ok else mdl()
+        if prov == "groq" and ok:
+            label = pretty_model(model, prov)  # le vrai modèle utilisé (Qwen, Llama...)
         out.append({"id": jid, "label": label, "provider": prov, "model": model, "available": ok, "key": KEY_NAMES[prov]})
     return out
 
@@ -275,7 +293,8 @@ def _ask(judge: dict, dossier: str) -> Verdict:
         try:
             out = llm._structured_openai(Verdict, SYSTEM, dossier, 3500, name=judge["id"],
                                          endpoint=(KEYS[prov](), BASES[prov](), m), temperature=0.1)
-            judge["model"] = m  # modèle réellement utilisé, affiché dans le rapport
+            if m != judge["model"]:  # modèle réellement utilisé, affiché dans le rapport
+                judge["model"], judge["label"] = m, pretty_model(m, prov)
             return out
         except Exception as e:  # noqa: BLE001
             last = e

@@ -225,6 +225,8 @@ def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int
         if "gpt-oss" in mdl:
             # modèle qui « réfléchit » : sans ça, la réflexion peut épuiser le budget et la réponse revient vide
             b["reasoning_effort"] = "low"
+        if "qwen" in mdl.lower() and "groq.com" in base:
+            b["reasoning_format"] = "hidden"  # Qwen 3 réfléchit : on ne garde que la réponse JSON
         return b
 
     last: Exception | None = None
@@ -253,6 +255,7 @@ def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int
             raise RuntimeError(f"{name} HTTP {r.status_code} : {r.text[:150]}")
         choice = (r.json().get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()  # réflexion éventuelle laissée dans la réponse
         if not text:
             reason = choice.get("finish_reason")
             log_error(f"{name} {mdl} réponse vide", f"finish_reason={reason}")
