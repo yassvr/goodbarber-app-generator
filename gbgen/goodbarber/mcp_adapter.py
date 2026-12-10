@@ -240,6 +240,38 @@ def is_public_url(u: str | None) -> bool:
     return p.scheme in ("http", "https") and p.hostname not in (None, "localhost", "127.0.0.1")
 
 
+_IMG_OK: dict[str, bool] = {}
+
+
+def usable_image(u: str | None) -> bool:
+    """Image publique dans un format accepté par GoodBarber (JPEG, PNG, GIF) : on vérifie le vrai type."""
+    if not is_public_url(u):
+        return False
+    if u in _IMG_OK:
+        return _IMG_OK[u]
+    ok = False
+    try:
+        import httpx
+        with httpx.Client(timeout=6, follow_redirects=True, headers={"User-Agent": config.USER_AGENT}) as c:
+            r = c.head(u)
+            ctype = r.headers.get("content-type", "") if r.status_code < 400 else ""
+            if not ctype.startswith("image/"):  # certains serveurs refusent HEAD : on lit le début du fichier
+                with c.stream("GET", u) as g:
+                    ctype = g.headers.get("content-type", "") if g.status_code < 400 else ""
+            ok = ctype.split(";")[0].strip().lower() in ("image/jpeg", "image/jpg", "image/png", "image/gif")
+    except Exception:  # noqa: BLE001 - injoignable : on ne l'envoie pas
+        ok = False
+    _IMG_OK[u] = ok
+    return ok
+
+
+def plain(t: str | None) -> str:
+    """Texte sans balises HTML (les textes du héros de l'accueil refusent le HTML)."""
+    t = re.sub(r"<br\s*/?>", " ", t or "", flags=re.I)
+    t = re.sub(r"<[^>]+>", "", t)
+    return re.sub(r"\s+", " ", html.unescape(t)).strip()
+
+
 def provenance_html(it: ContentItem) -> str:
     """Mention collecté / généré ajoutée en fin de contenu (demandé par le brief)."""
     if not config.GOODBARBER_MARK_PROVENANCE:
@@ -273,7 +305,7 @@ def body_html(it: ContentItem) -> str:
 
 def blocks_for(it: ContentItem, with_photo=True) -> list[dict]:
     blocks = []
-    if with_photo and is_public_url(it.image_url):
+    if with_photo and usable_image(it.image_url):
         blocks.append({"kind": "photo", "image": it.image_url, "is_thumbnail": True, "alt_text": it.title[:500]})
     txt = body_html(it)
     if txt:
@@ -474,7 +506,7 @@ class McpPublisher:
             self.step("polices", False, f"typographie non reconnue, à régler à la main : {str(typo)[:300]}")
         site = urlparse(p.input.url or "").hostname or ""
         logo_host = urlparse(i.logo_url or "").hostname or ""
-        if is_public_url(i.logo_url) and site and logo_host.removeprefix("www.").endswith(site.removeprefix("www.")):
+        if usable_image(i.logo_url) and site and logo_host.removeprefix("www.").endswith(site.removeprefix("www.")):
             await self.call("myapp_change", {"target": {"scope": "app", "part": "header"},
                                              "changes": [{"intent": "logo", "value": i.logo_url}]}, "logo")
         elif i.logo_url:
@@ -550,7 +582,7 @@ class McpPublisher:
             pid = as_int(page.get("id"))
             blocks = []
             for it in items:
-                if is_public_url(it.image_url):
+                if usable_image(it.image_url):
                     blocks.append({"kind": "photo", "image": it.image_url})
                 title = self.plan.app_name if ("|" in it.title or len(it.title) > 60) else it.title
                 blocks.append({"kind": "text", "text": f"<h2>{html.escape(title)}</h2>{body_html(it)}"})
@@ -575,7 +607,7 @@ class McpPublisher:
         cats, sid = await self.ensure_categories(ctype, page["name"])
         if ctype == "photo":
             name = norm(self.plan.app_name)
-            good = [it for it in items if is_public_url(it.image_url) and not BOILERPLATE.search(it.title)
+            good = [it for it in items if usable_image(it.image_url) and not BOILERPLATE.search(it.title)
                     and not (OTHER_PLACE.search(it.title) and name not in norm(it.title))]
             photos, seen_img = [], set()
             for it in good:
@@ -623,7 +655,7 @@ class McpPublisher:
                         parts = [x.strip() for x in g[2].split(",")]
                         it.address = ", ".join(parts[1:4]) if len(parts) > 3 else g[2]
                         self.step("géocodage", True, f"{it.address} ({it.lat:.4f}, {it.lng:.4f})")
-                if not is_public_url(it.image_url):
+                if not usable_image(it.image_url):
                     it.image_url = self.hero_image()
                 if it.lat is None or it.lng is None:  # GoodBarber interdit d'inventer des coordonnées
                     self.stats["skipped"] += 1
@@ -738,9 +770,9 @@ class McpPublisher:
         cands = []
         for s in self.plan.sections:
             for it in s.items:
-                if is_public_url(it.image_url) and not (OTHER_PLACE.search(it.title) and name not in norm(it.title)):
+                if usable_image(it.image_url) and not (OTHER_PLACE.search(it.title) and name not in norm(it.title)):
                     cands.append((0 if s.type == SectionType.home else 1, it.image_url))
-        if is_public_url(self.plan.identity.logo_url):
+        if usable_image(self.plan.identity.logo_url):
             cands.append((2, self.plan.identity.logo_url))
         return sorted(cands)[0][1] if cands else None
 
@@ -751,7 +783,7 @@ class McpPublisher:
         for s in self.plan.sections:
             for it in s.items:
                 u = it.image_url
-                if is_public_url(u) and u not in out and not (OTHER_PLACE.search(it.title) and name not in norm(it.title)):
+                if usable_image(u) and u not in out and not (OTHER_PLACE.search(it.title) and name not in norm(it.title)):
                     out.append(u)
         return (out * n)[:n] if out else []
 
@@ -893,9 +925,9 @@ class McpPublisher:
         done = 0
         for eid, sl in zip(ids, slides):
             et = {**tgt, "element": f"link:{eid}"}
-            changes = [{"intent": "texts", "item": "link.title", "value": sl["title"][:35]},
-                       {"intent": "texts", "item": "link.description", "value": (sl["description"] or "")[:60]},
-                       {"intent": "texts", "item": "link.button_title", "value": sl["button"][:22]}]
+            changes = [{"intent": "texts", "item": "link.title", "value": plain(sl["title"])[:35]},
+                       {"intent": "texts", "item": "link.description", "value": plain(sl["description"])[:60]},
+                       {"intent": "texts", "item": "link.button_title", "value": plain(sl["button"])[:22]}]
             if sl["link"]:
                 changes.append({"intent": "link", "item": "link", "value": sl["link"]})
             ok, data = await self.gb.call("myapp_change", {**self.app, "target": et, "changes": changes})

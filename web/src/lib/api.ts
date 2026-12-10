@@ -52,3 +52,12 @@ export async function getGbPreview(runId: string): Promise<GbPreview> {
 
 export const gbPreviewQr = (runId: string) => `${API_URL}/runs/${runId}/gbpreview-qr.svg`;
 
+
+/** Réponse à la question posée par l'agent pendant un run. */
+export async function answerQuestion(runId: string, answer: string): Promise<void> {
+  await fetch(`${API_URL}/runs/${runId}/answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ answer }),
+  });
+}

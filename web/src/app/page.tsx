@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { feedUrl, gbPreviewQr, getGbPreview, getPlan, getSetup, previewUrl, startRun, streamRun } from "@/lib/api";
+import { answerQuestion, feedUrl, gbPreviewQr, getGbPreview, getPlan, getSetup, previewUrl, startRun, streamRun } from "@/lib/api";
 import type { GbPreview } from "@/lib/api";
 import type { AppPlan } from "@/lib/types";
 
@@ -16,6 +16,24 @@ function stepIndex(lines: string[]): number {
   }
   return idx;
 }
+
+type Question = { question: string; choices: string[] };
+
+/** Question de l'agent encore sans réponse (dernière ligne « ❓ » non suivie d'une ligne « ↳ »). */
+function pendingQuestion(lines: string[]): Question | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].trim().startsWith("↳")) return null;
+    if (lines[i].startsWith("❓")) {
+      try { return JSON.parse(lines[i].slice(1)); } catch { return null; }
+    }
+  }
+  return null;
+}
+
+const displayLine = (l: string) => {
+  if (!l.startsWith("❓")) return l;
+  try { return `❓ ${JSON.parse(l.slice(1)).question}`; } catch { return l; }
+};
 
 type Glimpse = { kind: "search" | "page" | "ref" | "source" | "data" | "ai"; label: string; host?: string };
 
@@ -48,6 +66,7 @@ export default function Home() {
   const [setup, setSetup] = useState("");
   const [tab, setTab] = useState<"overview" | "sections" | "goodbarber" | "logs">("overview");
   const [gb, setGb] = useState<GbPreview | null>(null);
+  const [runId, setRunId] = useState<string | null>(null);
 
   // le client donne seulement un nom (et une description) : l'agent trouve tout le reste, type compris
   const name = q;
@@ -68,6 +87,7 @@ export default function Home() {
         fresh,
         publish: !dryRun,
       });
+      setRunId(id);
       const status = await streamRun(id, (l) => setLines((prev) => [...prev, l]));
       if (status !== "ok") throw new Error(status);
       setPlan(await getPlan(id));
@@ -132,6 +152,10 @@ export default function Home() {
       {!started && !plan && <HowItWorks />}
       <ThemePicker />
 
+      {running && runId && pendingQuestion(lines) && (
+        <QuestionCard key={lines.length} q={pendingQuestion(lines)!} onAnswer={(a) => answerQuestion(runId, a)} />
+      )}
+
       {started && (
         <section className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
           <Radar name={name} items={glimpses(lines)} running={running} />
@@ -145,7 +169,7 @@ export default function Home() {
               ))}
             </ol>
             <pre className="max-h-72 overflow-y-auto rounded-2xl bg-hero p-4 text-xs leading-relaxed whitespace-pre-wrap text-on-hero/90">
-              {lines.join("\n")}
+              {lines.map(displayLine).join("\n")}
             </pre>
             {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
           </div>
@@ -214,6 +238,34 @@ function ThemePicker() {
         </button>
       ))}
     </div>
+  );
+}
+
+/** L'agent a un doute : il pose la question et attend la réponse avant de continuer. */
+function QuestionCard({ q, onAnswer }: { q: Question; onAnswer: (a: string) => void }) {
+  const [text, setText] = useState("");
+  const [sent, setSent] = useState(false);
+  const send = (a: string) => { if (a.trim() && !sent) { setSent(true); onAnswer(a.trim()); } };
+  return (
+    <section className="mt-6 rounded-[var(--r-xl)] bg-card p-6 shadow-lg ring-2 ring-accent">
+      <p className="text-sm font-semibold uppercase tracking-widest text-brand">L&apos;agent a une question</p>
+      <p className="font-display mt-2 text-2xl font-bold">{q.question}</p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {q.choices.map((c) => (
+          <button key={c} type="button" disabled={sent} onClick={() => send(c)}
+            className="rounded-full bg-accent px-5 py-2 font-semibold text-on-accent hover:brightness-105 disabled:opacity-50">
+            {c}
+          </button>
+        ))}
+      </div>
+      <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); send(text); }}>
+        <input value={text} onChange={(e) => setText(e.target.value)} disabled={sent} className="input flex-1"
+          placeholder={q.choices.length ? "Ou répondez librement…" : "Votre réponse (site, @compte, ville…)"} />
+        <button disabled={sent || !text.trim()} className="rounded-xl bg-brand px-4 font-semibold text-page disabled:opacity-40">
+          {sent ? "Envoyé" : "Répondre"}
+        </button>
+      </form>
+    </section>
   );
 }
 

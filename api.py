@@ -26,6 +26,9 @@ app = FastAPI(title="GoodBarber App Generator")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 LOGS: dict[str, list[str]] = {}
+# questions de l'agent en attente : run_id -> {"event", "answer"} (l'agent attend la réponse de l'utilisateur)
+PENDING: dict[str, dict] = {}
+ASK_TIMEOUT = 300  # s ; sans réponse, l'agent continue avec son meilleur choix
 DONE: dict[str, Optional[str]] = {}  # run_id -> None pendant l'exécution, "ok" ou message d'erreur
 
 
@@ -42,9 +45,20 @@ def start_run(req: RunRequest):
     LOGS[rid], DONE[rid] = [], None
     inp = BusinessInput(**req.model_dump(exclude={"fresh", "publish"}))
 
+    def ask(question: str, choices: list[str]) -> Optional[str]:
+        """Met le run en pause : la question part à l'interface (ligne « ❓ » du flux), la réponse revient par POST."""
+        import json
+        ev = threading.Event()
+        PENDING[rid] = {"event": ev, "answer": None}
+        LOGS[rid].append("❓" + json.dumps({"question": question, "choices": choices}, ensure_ascii=False))
+        ev.wait(ASK_TIMEOUT)
+        ans = PENDING.pop(rid, {}).get("answer")
+        LOGS[rid].append(f"  ↳ réponse : {ans}" if ans else "  ↳ pas de réponse : l'agent continue avec son meilleur choix")
+        return ans
+
     def work():
         try:
-            pipeline.run(inp, log=LOGS[rid].append, fresh=req.fresh, publish=req.publish, run_id=rid)
+            pipeline.run(inp, log=LOGS[rid].append, fresh=req.fresh, publish=req.publish, run_id=rid, ask=ask)
             DONE[rid] = "ok"
         except Exception as e:  # remonte les erreurs à l'interface
             LOGS[rid].append(f"✖ Erreur: {e!r}")
@@ -97,6 +111,21 @@ async def events(rid: str):
             await asyncio.sleep(0.3)
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+class Answer(BaseModel):
+    answer: str
+
+
+@app.post("/runs/{rid}/answer")
+def answer(rid: str, a: Answer):
+    """Réponse de l'utilisateur à la question en attente : le run reprend."""
+    p = PENDING.get(rid)
+    if not p:
+        raise HTTPException(409, "aucune question en attente")
+    p["answer"] = a.answer.strip()
+    p["event"].set()
+    return {"ok": True}
 
 
 @app.get("/runs/{rid}/status")

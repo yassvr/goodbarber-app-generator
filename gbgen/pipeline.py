@@ -5,6 +5,7 @@ de progression lisibles (diffusées en direct à l'interface).
 """
 from __future__ import annotations
 
+import re
 from typing import Callable, Optional
 
 from . import cache
@@ -18,8 +19,24 @@ from .preview import render_preview
 Log = Callable[[str], None]
 
 
+Ask = Callable[[str, list[str]], Optional[str]]
+
+
+def prepare(inp: BusinessInput, log: Log = print) -> BusinessInput:
+    """Le client ne donne qu'un nom et une description : on en tire la ville (« … à Corte »)."""
+    from .sources.location import find_city, strip_city
+    if not inp.city:
+        city = find_city(inp.name, inp.description)
+        if city:
+            inp.city = city
+            inp.name = strip_city(inp.name, city)
+            log(f"📍 Ville détectée : {city}")
+    return inp
+
+
 def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool = True,
-        run_id: Optional[str] = None) -> AppPlan:
+        run_id: Optional[str] = None, ask: Optional[Ask] = None) -> AppPlan:
+    inp = prepare(inp, log)
     rid = run_id or cache.make_run_id(inp.name, inp.url, inp.app_type, inp.references)
     from .ai import llm
     llm.ERROR_LOG.set(cache.run_dir(rid) / "llm_errors.log")  # erreurs complètes de l'IA pour ce run
@@ -41,7 +58,23 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     else:
         log("1/5 Collecte des sources")
         from .sources import gather
-        ev = gather(inp, log=log)
+        ask_ = ask or (lambda *_: None)
+        ev = gather(inp, log=log, ask=ask_)
+        if not [x for x in ev.sources if x.kind != SourceKind.user]:
+            # rien trouvé : on demande un indice (site, compte, ville) puis on recommence une fois
+            hint = ask_(f"Je ne trouve rien sur « {inp.name} ». Avez-vous un site, un compte Instagram/Facebook ou une ville ?", [])
+            if hint and hint.strip():
+                h = hint.strip()
+                if re.match(r"^(https?://|www\.|@)|\.[a-z]{2,}(/|$)", h, re.I):
+                    h = f"https://instagram.com/{h[1:]}" if h.startswith("@") else (h if h.startswith("http") else f"https://{h}")
+                    if any(x in h for x in ("instagram.", "facebook.", "tiktok.", "youtube.")):
+                        inp.references.append(h)
+                    else:
+                        inp.url = h
+                else:
+                    inp.city = h
+                log(f"  ↻ nouvel essai avec : {hint.strip()}")
+                ev = gather(inp, log=log, ask=ask_)
         if not [x for x in ev.sources if x.kind != SourceKind.user]:
             # rien trouvé (réseau coupé, serveur en redémarrage...) : on ne met pas ce vide en cache
             # et on n'envoie pas une app vide dans GoodBarber
@@ -65,7 +98,7 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         log("2/5 Analyse (cache)")
     else:
         log("2/5 Compréhension de l'activité et des publics")
-        an = analyze(inp, ev, log=log)
+        an = analyze(inp, ev, log=log, ask=ask)
         cache.save(rid, "analysis", an.model_dump())
     log(f"   → {an.profile.category} | publics: {[a.name for a in an.profile.audiences]}")
 
@@ -87,7 +120,7 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         log("4/5 Sections (cache)")
     else:
         log("4/5 Organisation des sections et du contenu")
-        sections = design_sections(inp, ev, an, ident, log=log)
+        sections = design_sections(inp, ev, an, ident, log=log, ask=ask)
         cache.save(rid, "sections", [s.model_dump() for s in sections])
     # rubriques incontournables du type (tarifs, planning...) quand une page source existe, même si l'IA les a oubliées
     from .ai.fallback import ensure_core_sections

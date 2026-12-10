@@ -84,7 +84,16 @@ class SectionsPlan(BaseModel):
     sections: list[Section] = Field(description="5 à 8 sections. La première est de type home.")
 
 
-def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None) -> Analysis:
+def _ai_down(e: Exception, ask) -> bool:
+    """L'IA a échoué : on demande s'il faut réessayer (True) ou continuer sans IA (False)."""
+    if ask is None:
+        return False
+    ans = ask(f"L'IA est indisponible pour le moment ({str(e)[:90]}). Que faire ?",
+              ["Réessayer", "Continuer sans IA (mode simple)"])
+    return bool(ans) and ans.startswith("Réessayer")
+
+
+def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None, ask=None) -> Analysis:
     if not llm.available():
         log("  (pas de clé IA: analyse heuristique)")
         return force_type(inp, fallback.analyze(inp, ev), log)
@@ -96,7 +105,14 @@ def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None) -> Analysis:
         + type_hint(inp)
     )
     try:
-        an = llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
+        try:
+            an = llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
+        except Exception as e:  # noqa: BLE001
+            llm.log_error("analyse", repr(e))
+            if not _ai_down(e, ask):
+                raise
+            log("  IA : nouvelle tentative...")
+            an = llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
     except Exception as e:  # noqa: BLE001 - clé invalide, quota, réseau : on continue sans IA
         llm.log_error("analyse", repr(e))
         log(f"  ⚠ IA indisponible ({str(e)[:120]}) : analyse heuristique (détails : llm_errors.log)")
@@ -116,7 +132,7 @@ def force_type(inp: BusinessInput, an: "Analysis", log=lambda *_: None) -> "Anal
 
 
 def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identity: VisualIdentity,
-                    log=lambda *_: None) -> list[Section]:
+                    log=lambda *_: None, ask=None) -> list[Section]:
     if not llm.available():
         log("  (pas de clé IA: sections heuristiques)")
         return fallback.sections(inp, ev, analysis)
@@ -141,7 +157,14 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
            if fallback.TEMPLATES.get(analysis.category_key) else "")
     )
     try:
-        out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
+        try:
+            out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
+        except Exception as e:  # noqa: BLE001
+            llm.log_error("sections", repr(e))
+            if not _ai_down(e, ask):
+                raise
+            log("  IA : nouvelle tentative...")
+            out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
     except Exception as e:  # noqa: BLE001
         llm.log_error("sections", repr(e))
         log(f"  ⚠ IA indisponible ({str(e)[:120]}) : sections heuristiques (détails : llm_errors.log)")

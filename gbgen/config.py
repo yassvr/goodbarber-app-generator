@@ -16,7 +16,8 @@ LLM_MODEL = os.getenv("LLM_MODEL", "claude-sonnet-5-5")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "") or os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 # modèle de secours si le principal est surchargé (503) ou renvoie un JSON invalide
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-flash-latest")
+# (plusieurs, séparés par des virgules, essayés dans l'ordre)
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-flash-latest,gemini-2.5-flash")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")  # anthropic | gemini | vide = automatique
 
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")

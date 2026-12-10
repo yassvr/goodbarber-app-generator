@@ -129,12 +129,12 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
                              "maxOutputTokens": max_tokens, "temperature": 0.4},
     }
     headers = {"x-goog-api-key": config.GOOGLE_API_KEY}
-    models = [config.GEMINI_MODEL] + [m for m in [config.GEMINI_FALLBACK_MODEL] if m and m != config.GEMINI_MODEL]
+    models = list(dict.fromkeys([config.GEMINI_MODEL] + [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]))
 
     def post(mdl: str):
-        """Appel avec nouvelles tentatives sur surcharge (429/5xx) : 2 s, 5 s, 10 s."""
+        """Appel avec nouvelles tentatives sur surcharge (429/5xx) : 3 s, 8 s, 15 s, 30 s."""
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
-        for wait in (2, 5, 10, None):
+        for wait in (3, 8, 15, 30, None):
             try:
                 r = httpx.post(url, json=body, headers=headers, timeout=180)
             except httpx.TransportError as e:

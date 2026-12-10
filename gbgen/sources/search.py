@@ -108,6 +108,31 @@ def _tokens(name: str) -> list[str]:
             if len(t) > 2]
 
 
+FOREIGN_TLDS = (".hk", ".ru", ".it", ".cn", ".de", ".es", ".pt", ".co.uk", ".uk", ".jp", ".kr", ".tw", ".br", ".pl",
+                ".nl", ".ro", ".ua", ".by", ".kz", ".in", ".sg", ".my", ".id", ".vn", ".th", ".tr", ".gr", ".cz", ".hu")
+FOREIGN_SUB = re.compile(r"^(ru|it|hk|cn|zh|de|es|pt|uk|jp|pl|nl|tr|br|in|id|ar)\.", re.I)
+FOREIGN_PATH = re.compile(r"/(ru|it|zh|zh-hk|en-hk|hk|cn|de|es|pt|ja|ko|pl|tr)(/|$)", re.I)
+_STOP = {
+    "fr": {"le", "la", "les", "des", "est", "pour", "avec", "une", "du", "dans", "nous", "vous", "sur", "et"},
+    "it": {"il", "della", "che", "per", "gli", "sono", "una", "non", "con", "del", "di", "nel", "alla"},
+    "en": {"the", "and", "of", "to", "with", "for", "is", "our", "your", "we", "in", "on"},
+}
+
+
+def is_foreign(url: str | None, text: str = "") -> bool:
+    """Source manifestement étrangère (domaine, sous-domaine ou chemin de langue, alphabet, langue du texte).
+    Sert quand l'entité est située en France : écarte les homonymes de Hong Kong, de Russie, d'Italie…"""
+    u = urlparse(url or "")
+    host = (u.hostname or "").lower()
+    if host.endswith(FOREIGN_TLDS) or FOREIGN_SUB.match(host) or FOREIGN_PATH.search(u.path or ""):
+        return True
+    if re.search(r"[\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]", text or ""):
+        return True
+    words = re.findall(r"[a-zà-ÿ']+", (text or "").lower())
+    counts = {k: sum(w in v for w in words) for k, v in _STOP.items()}
+    return counts["fr"] < max(counts["it"], counts["en"]) and max(counts["it"], counts["en"]) >= 4
+
+
 def is_official(url: str, name: str) -> bool:
     """Le domaine reprend le nom (patrickfiori.fr, grandcafenapoleon.com...)."""
     host = (urlparse(url).hostname or "").replace("www.", "").replace("-", "")
@@ -147,6 +172,26 @@ def official_guesses(name: str) -> list[str]:
     for b in dict.fromkeys([base, dash]):
         out += [f"https://www.{b}.fr", f"https://www.{b}.com", f"https://{b}.corsica"]
     return out
+
+
+def host_core(url: str) -> str:
+    """vitaliberte.fr -> vitaliberte ; www.u-fornu.corsica -> ufornu"""
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    parts = host.split(".")
+    core = parts[-3] if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "gouv") else (parts[-2] if len(parts) >= 2 else host)
+    return core.replace("-", "")
+
+
+def name_similarity(url: str, name: str) -> float:
+    """Ressemblance entre le domaine et le nom (1.0 = identique ; « vitaliberte » vs « vitaliberta » ≈ 0.9)."""
+    import difflib
+    key = "".join(_tokens(name)) or _ascii(name).replace(" ", "")
+    core = host_core(url)
+    if not key or not core:
+        return 0.0
+    if key in core:
+        return 1.0
+    return difflib.SequenceMatcher(None, key, core).ratio()
 
 
 def guess_website(results: list[Source], name: str) -> str | None:
