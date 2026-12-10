@@ -1,7 +1,8 @@
 """Fine surcouche LLM : demande un JSON conforme à un modèle Pydantic.
 
-Deux fournisseurs : Anthropic (appel d'outil forcé) si ANTHROPIC_API_KEY est défini,
-sinon Gemini (sortie JSON) si GOOGLE_API_KEY est défini. LLM_PROVIDER force le choix.
+Fournisseurs : Anthropic (appel d'outil forcé), Gemini (sortie JSON) et OpenAI / ChatGPT (sortie JSON),
+selon les clés définies. LLM_PROVIDER force le principal ; si le principal échoue (503, quota...),
+les autres fournisseurs disponibles prennent le relais avant d'abandonner.
 """
 from __future__ import annotations
 
@@ -70,15 +71,23 @@ def _parse_lenient(model: Type[T], text: str) -> T:
         return model.model_validate(obj)
 
 
-def provider() -> str | None:
+KEYS = {"anthropic": lambda: config.ANTHROPIC_API_KEY, "gemini": lambda: config.GOOGLE_API_KEY,
+        "openai": lambda: config.OPENAI_API_KEY}
+
+
+def providers() -> list[str]:
+    """Fournisseurs disponibles, le principal d'abord, puis les secours (Gemini avant OpenAI)."""
+    have = [p for p in ("anthropic", "gemini", "openai") if KEYS[p]()]
     forced = (config.LLM_PROVIDER or "").lower()
-    if forced in ("anthropic", "gemini"):
-        return forced if (config.ANTHROPIC_API_KEY if forced == "anthropic" else config.GOOGLE_API_KEY) else None
-    if config.ANTHROPIC_API_KEY:
-        return "anthropic"
-    if config.GOOGLE_API_KEY:
-        return "gemini"
-    return None
+    if forced in have:
+        have.remove(forced)
+        have.insert(0, forced)
+    return have
+
+
+def provider() -> str | None:
+    p = providers()
+    return p[0] if p else None
 
 
 def available() -> bool:
@@ -177,9 +186,49 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
     raise RuntimeError(f"Gemini : réponse JSON invalide ou service indisponible ({str(last)[:200]})")
 
 
-def structured(model: Type[T], system: str, prompt: str, max_tokens: int = 8000, tool_name: str = "submit") -> T:
-    if provider() == "gemini":
-        return _structured_gemini(model, system, prompt, max_tokens)
+def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int) -> T:
+    """ChatGPT en mode JSON : le schéma est donné dans la consigne, puis validé (lecture tolérante)."""
+    import httpx
+
+    schema = _inline_refs(model.model_json_schema())
+    body = {
+        "model": config.OPENAI_MODEL,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": prompt + "\n\nRéponds uniquement en JSON valide conforme à ce schéma :\n"
+                      + json.dumps(schema, ensure_ascii=False)}],
+        "response_format": {"type": "json_object"},
+        "max_completion_tokens": max_tokens,
+    }
+    last: Exception | None = None
+    for wait in (2, 5, None):
+        try:
+            r = httpx.post("https://api.openai.com/v1/chat/completions", json=body, timeout=120,
+                           headers={"Authorization": f"Bearer {config.OPENAI_API_KEY}"})
+        except httpx.TransportError as e:
+            last = e
+            if wait is None:
+                break
+            time.sleep(wait)
+            continue
+        if r.status_code in (429, 500, 502, 503, 504) and wait is not None:
+            log_error(f"openai {config.OPENAI_MODEL} HTTP {r.status_code}", r.text[:1000])
+            time.sleep(wait)
+            continue
+        if r.status_code >= 400:
+            log_error(f"openai {config.OPENAI_MODEL} HTTP {r.status_code}", r.text[:2000])
+            raise RuntimeError(f"OpenAI HTTP {r.status_code} : {r.text[:150]}")
+        text = r.json()["choices"][0]["message"].get("content") or ""
+        try:
+            return _parse_lenient(model, text)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            log_error(f"openai {model.__name__} invalide", f"{e}\n--- réponse ---\n{text[:20000]}")
+            if wait is None:
+                break
+    raise RuntimeError(f"OpenAI : réponse invalide ou service indisponible ({str(last)[:200]})")
+
+
+def _structured_anthropic(model: Type[T], system: str, prompt: str, max_tokens: int, tool_name: str) -> T:
     import anthropic
 
     client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
@@ -196,3 +245,25 @@ def structured(model: Type[T], system: str, prompt: str, max_tokens: int = 8000,
         if block.type == "tool_use":
             return model.model_validate(block.input)
     raise RuntimeError(f"LLM returned no tool call (stop_reason={msg.stop_reason})")
+
+
+LAST_PROVIDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("llm_last_provider", default=None)
+
+
+def structured(model: Type[T], system: str, prompt: str, max_tokens: int = 8000, tool_name: str = "submit") -> T:
+    """Essaie le fournisseur principal, puis les autres disponibles (ex. Gemini en 503 -> ChatGPT)."""
+    errors = []
+    for p in providers():
+        try:
+            if p == "gemini":
+                out = _structured_gemini(model, system, prompt, max_tokens)
+            elif p == "openai":
+                out = _structured_openai(model, system, prompt, max_tokens)
+            else:
+                out = _structured_anthropic(model, system, prompt, max_tokens, tool_name)
+            LAST_PROVIDER.set(p)
+            return out
+        except Exception as e:  # noqa: BLE001 - on passe au fournisseur suivant
+            log_error(f"{p} abandonné", repr(e))
+            errors.append(f"{p}: {str(e)[:120]}")
+    raise RuntimeError(" | ".join(errors) or "aucune clé IA")

@@ -18,7 +18,10 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 # modèle de secours si le principal est surchargé (503) ou renvoie un JSON invalide
 # (plusieurs, séparés par des virgules, essayés dans l'ordre)
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash,gemini-3-flash-preview")
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")  # anthropic | gemini | vide = automatique
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")  # anthropic | gemini | openai | vide = automatique
+# OpenAI (ChatGPT) : principal si c'est la seule clé, sinon secours quand Gemini est indisponible
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.4-mini")
 
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "")

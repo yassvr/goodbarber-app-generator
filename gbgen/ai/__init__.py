@@ -1,6 +1,6 @@
 """Étapes 3+4 : comprendre l'entreprise, puis concevoir l'app (sections + contenu).
 
-Utilise le LLM quand ANTHROPIC_API_KEY ou GOOGLE_API_KEY est défini, sinon une solution de secours
+Utilise le LLM quand ANTHROPIC_API_KEY, GOOGLE_API_KEY ou OPENAI_API_KEY est défini, sinon une solution de secours
 heuristique, pour que le pipeline tourne toujours de bout en bout.
 Responsable : rôle B (analyse IA + contenu).
 """
@@ -84,6 +84,12 @@ class SectionsPlan(BaseModel):
     sections: list[Section] = Field(description="5 à 8 sections. La première est de type home.")
 
 
+def _note_backup(log) -> None:
+    used = llm.LAST_PROVIDER.get()
+    if used and used != llm.provider():
+        log(f"  IA principale indisponible : relais par {'ChatGPT' if used == 'openai' else used}")
+
+
 def _ai_down(e: Exception, ask) -> bool:
     """L'IA a échoué : on demande s'il faut réessayer (True) ou continuer sans IA (False)."""
     if ask is None:
@@ -107,6 +113,7 @@ def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None, ask=None) -> 
     try:
         try:
             an = llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
+            _note_backup(log)
         except Exception as e:  # noqa: BLE001
             llm.log_error("analyse", repr(e))
             if not _ai_down(e, ask):
@@ -159,6 +166,7 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
     try:
         try:
             out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
+            _note_backup(log)
         except Exception as e:  # noqa: BLE001
             llm.log_error("sections", repr(e))
             if not _ai_down(e, ask):
