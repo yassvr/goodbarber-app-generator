@@ -17,7 +17,7 @@ from typing import Type, TypeVar
 
 from pydantic import BaseModel
 
-from .. import config
+from .. import cancel, config
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -155,7 +155,7 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
                 if wait is None:
                     raise
                 log_error(f"gemini {mdl} réseau", repr(e))
-                time.sleep(wait)
+                cancel.sleep(wait)
                 continue
             if r.status_code == 400 and "responseSchema" in body["generationConfig"]:
                 # schéma refusé : on garde le mode JSON et on décrit le schéma dans la consigne
@@ -165,7 +165,7 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
                 continue
             if r.status_code in (429, 500, 502, 503, 504) and wait is not None:
                 log_error(f"gemini {mdl} HTTP {r.status_code}", r.text[:1000])
-                time.sleep(wait)
+                cancel.sleep(wait)
                 continue
             return r
         return r
@@ -271,7 +271,7 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
             w = next(waits, None)
             if w is None:
                 break
-            time.sleep(w)
+            cancel.sleep(w)
             continue
         too_big = r.status_code == 413 or (r.status_code == 429 and re.search(r"too large|Requested \d+", r.text, re.I))
         if too_big:
@@ -297,7 +297,7 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
             w = next(waits, None)
             if w is None:
                 break
-            time.sleep(w)
+            cancel.sleep(w)
             continue
         if r.status_code >= 400:
             log_error(f"{name} {mdl} HTTP {r.status_code}", r.text[:2000])

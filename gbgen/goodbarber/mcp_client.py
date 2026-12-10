@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .. import config
+from .. import cancel, config
 
 
 def token_file() -> Path:
@@ -323,6 +323,7 @@ class GoodBarberMCP:
 
     async def call(self, name: str, args: dict | None = None) -> tuple[bool, Any]:
         """Appelle un outil. Renvoie (ok, payload). Les refus « Refused (<code>): ... » sont des ok=False."""
+        cancel.check()  # bouton « Arrêter » : pas de nouvel appel GoodBarber
         if self.tools and name not in self.tools:
             return False, f"outil {name} absent de ce serveur (famille de produit non couverte ?)"
         try:

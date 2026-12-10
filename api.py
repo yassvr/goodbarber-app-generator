@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from pydantic import BaseModel
 
 from gbgen import cache, pipeline
+from gbgen.cancel import FLAG as CANCEL_FLAG, Cancelled
 from gbgen.models import BusinessInput
 
 app = FastAPI(title="GoodBarber App Generator")
@@ -32,6 +33,10 @@ LOGS: dict[str, list[str]] = {}
 # questions de l'agent en attente : run_id -> {"event", "answer"} (l'agent attend la réponse de l'utilisateur)
 PENDING: dict[str, dict] = {}
 ASK_TIMEOUT = 300  # s ; sans réponse, l'agent continue avec son meilleur choix
+CANCEL: dict[str, threading.Event] = {}  # run_id -> drapeau « Arrêter » levé par l'interface
+STOPPED = "Arrêté"
+
+
 DONE: dict[str, Optional[str]] = {}  # run_id -> None pendant l'exécution, "ok" ou message d'erreur
 
 
@@ -48,6 +53,13 @@ def start_run(req: RunRequest):
     inp = pipeline.prepare(BusinessInput(**req.model_dump(exclude={"fresh", "publish"})), log=early.append)
     rid = cache.new_run_id(cache.make_run_id(inp.name, inp.url, inp.app_type, inp.references, inp.description, inp.city))
     LOGS[rid], DONE[rid] = early, None
+    stop = CANCEL[rid] = threading.Event()
+
+    def log(line: str) -> None:
+        """Chaque ligne du journal est un point de contrôle : arrêt demandé = on sort entre deux étapes."""
+        if stop.is_set():
+            raise Cancelled()
+        LOGS[rid].append(line)
 
     def ask(question: str, choices: list[str]) -> Optional[str]:
         """Met le run en pause : la question part à l'interface (ligne « ❓ » du flux), la réponse revient par POST."""
@@ -56,17 +68,27 @@ def start_run(req: RunRequest):
         PENDING[rid] = {"event": ev, "answer": None}
         LOGS[rid].append("❓" + json.dumps({"question": question, "choices": choices}, ensure_ascii=False))
         ev.wait(ASK_TIMEOUT)
+        if stop.is_set():
+            PENDING.pop(rid, None)
+            raise Cancelled()
         ans = PENDING.pop(rid, {}).get("answer")
         LOGS[rid].append(f"  ↳ réponse : {ans}" if ans else "  ↳ pas de réponse : l'agent continue avec son meilleur choix")
         return ans
 
     def work():
+        CANCEL_FLAG.set(stop)
         try:
-            pipeline.run(inp, log=LOGS[rid].append, fresh=req.fresh, publish=req.publish, run_id=rid, ask=ask)
-            DONE[rid] = "ok"
-        except Exception as e:  # remonte les erreurs à l'interface
-            LOGS[rid].append(f"✖ Erreur: {e!r}")
-            DONE[rid] = repr(e)
+            pipeline.run(inp, log=log, fresh=req.fresh, publish=req.publish, run_id=rid, ask=ask)
+            DONE[rid] = STOPPED if stop.is_set() else "ok"
+        except BaseException as e:  # remonte les erreurs à l'interface (Cancelled peut arriver groupée par le MCP)
+            if stop.is_set():
+                LOGS[rid].append("⏹ Arrêté à la demande : les étapes déjà faites sont conservées")
+                DONE[rid] = STOPPED
+            else:
+                LOGS[rid].append(f"✖ Erreur: {e!r}")
+                DONE[rid] = repr(e)
+                if not isinstance(e, Exception):
+                    raise
 
     threading.Thread(target=work, daemon=True).start()
     return {"run_id": rid, "status": "started"}
@@ -129,6 +151,19 @@ def answer(rid: str, a: Answer):
         raise HTTPException(409, "aucune question en attente")
     p["answer"] = a.answer.strip()
     p["event"].set()
+    return {"ok": True}
+
+
+@app.post("/runs/{rid}/cancel")
+def cancel(rid: str):
+    """Bouton « Arrêter » : le run s'interrompt à sa prochaine étape (une question en attente est abandonnée)."""
+    ev = CANCEL.get(rid)
+    if not ev or DONE.get(rid) is not None:
+        raise HTTPException(409, "aucun run en cours")
+    ev.set()
+    LOGS[rid].append("⏹ Arrêt demandé…")
+    if rid in PENDING:
+        PENDING[rid]["event"].set()
     return {"ok": True}
 
 

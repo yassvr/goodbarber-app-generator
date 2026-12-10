@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { answerQuestion, feedUrl, gbPreviewQr, getGbPreview, getJudgeReport, getJudges, getPlan, getSetup, previewUrl, runJudges, startRun, streamRun } from "@/lib/api";
+import { answerQuestion, cancelRun, feedUrl, gbPreviewQr, getGbPreview, getJudgeReport, getJudges, getPlan, getSetup, previewUrl, runJudges, startRun, streamRun } from "@/lib/api";
 import type { GbPreview } from "@/lib/api";
 import type { AppPlan, JudgePanelInfo, JudgeReport, JudgeVerdict } from "@/lib/types";
 
@@ -67,6 +67,7 @@ export default function Home() {
   const [tab, setTab] = useState<"overview" | "sections" | "judges" | "goodbarber" | "logs">("overview");
   const [gb, setGb] = useState<GbPreview | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
   // LLM-as-a-judge : panel de juges IA gratuits qui notent l'app générée
   const [judge, setJudge] = useState<JudgeReport | null>(null);
   const [judging, setJudging] = useState(false);
@@ -96,6 +97,8 @@ export default function Home() {
     e.preventDefault();
     if (!name.trim()) return;
     setRunning(true);
+    setRunId(null);
+    setStopping(false);
     setLines([]);
     setError(null);
     setPlan(null);
@@ -112,6 +115,7 @@ export default function Home() {
       });
       setRunId(id);
       const status = await streamRun(id, (l) => setLines((prev) => [...prev, l]));
+      if (status === "Arrêté") return; // arrêt demandé : le journal le montre déjà
       if (status !== "ok") throw new Error(status);
       setPlan(await getPlan(id));
       setSetup(await getSetup(id));
@@ -125,7 +129,14 @@ export default function Home() {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setRunning(false);
+      setStopping(false);
     }
+  }
+
+  async function stop() {
+    if (!runId) return;
+    setStopping(true);
+    await cancelRun(runId).catch(() => setStopping(false));
   }
 
   const current = stepIndex(lines);
@@ -159,6 +170,12 @@ export default function Home() {
             className="rounded-xl bg-accent px-6 py-3 font-display text-lg font-bold text-on-accent transition hover:brightness-105 disabled:opacity-40">
             {running ? "L'agent travaille…" : dryRun ? "Tester →" : "Lancer l'agent →"}
           </button>
+          {running && runId && (
+            <button type="button" onClick={stop} disabled={stopping}
+              className="rounded-xl border-2 border-fg/25 px-5 py-3 font-display text-lg font-bold text-fg transition hover:bg-fg/5 disabled:opacity-50">
+              {stopping ? "Arrêt…" : "■ Arrêter"}
+            </button>
+          )}
         </div>
 
         {!running && (

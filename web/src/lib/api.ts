@@ -80,3 +80,8 @@ export async function runJudges(runId: string, fresh = false): Promise<JudgeRepo
   if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `Juges : erreur ${r.status}`);
   return r.json();
 }
+
+/** Bouton « Arrêter » : le run s'interrompt à sa prochaine étape. */
+export async function cancelRun(runId: string): Promise<void> {
+  await fetch(`${API_URL}/runs/${runId}/cancel`, { method: "POST" });
+}
