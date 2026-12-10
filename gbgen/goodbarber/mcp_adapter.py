@@ -88,6 +88,12 @@ KIND_BY_TYPE = {"restaurant": "hospitality", "cafe": "hospitality", "hotel": "ho
 def entity_kind(plan: AppPlan) -> str:
     if (t := getattr(plan.input, "app_type", None)) in KIND_BY_TYPE:  # le choix de l'utilisateur prime
         return KIND_BY_TYPE[t]
+    # la catégorie détectée d'abord (« salle de sport » ne doit pas devenir « personne » parce que
+    # le résumé parle « des sportifs »), puis le reste du texte
+    cat = norm(plan.profile.category)
+    for kind, keys in ENTITY:
+        if any(k in cat for k in keys):
+            return kind
     txt = norm(" ".join([plan.profile.category, plan.profile.summary[:300], " ".join(plan.profile.activities),
                          plan.input.description or ""]))
     for kind, keys in ENTITY:
@@ -154,7 +160,8 @@ def pages_of(app_data: Any) -> list[dict]:
 
 
 # titres qui ne sont pas du contenu (catégorie par défaut, modèle vide)
-PLACEHOLDER_TITLE = re.compile(r"^(cat[ée]gorie principale|main category|untitled|sans titre|new article|nouvel article)$", re.I)
+PLACEHOLDER_TITLE = re.compile(r"^(cat[ée]gorie principale|main category|untitled|sans titre|new article|nouvel article|photo \d+|image \d+|img[_ -]?\d+)$", re.I)
+NON_LATIN = re.compile(r"[\u0370-\u03FF\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
 
 
 def sections_of(data: Any) -> list[dict]:
@@ -592,6 +599,36 @@ class McpPublisher:
         sec = pick(sections_of(data) if ok else [])  # réponses brutes : runs/<id>/mcp_debug.json
         return (ids_of(sec) if sec else []), sid
 
+    async def clean_previous(self, ctype: str, cats: list[int], sid: int | None, keep_titles: set[str], label: str) -> None:
+        """Retire d'une rubrique les contenus laissés par les runs précédents (titres absents du plan actuel),
+        ceux en écriture non latine et les titres de remplissage. Galeries : suppression ; sinon brouillon."""
+        ok, data = await self.gb.call("content_get", {**self.app, "type": ctype, "status": "published", "per_page": 100})
+        if not ok:
+            return
+        nested = {id(c) for d in walk(data) for k in ("categories", "category", "section")
+                  for c in (d.get(k) if isinstance(d.get(k), list) else [d.get(k)]) if isinstance(c, dict)}
+        n = 0
+        for d in walk(data):
+            if id(d) in nested or not isinstance(d.get("title"), str):
+                continue
+            cid = as_int(d.get("content_id") or d.get("id"))
+            if not cid:
+                continue
+            d_cats = {as_int(c.get("id") if isinstance(c, dict) else c) for c in (d.get("category_ids") or d.get("categories") or [])}
+            d_sid = as_int(d.get("section_id"))
+            if not ((cats and d_cats & set(cats)) or (sid and d_sid == sid)):
+                continue  # contenu d'une autre rubrique
+            t = d["title"].strip()
+            if norm(t) in keep_titles and not NON_LATIN.search(t) and not PLACEHOLDER_TITLE.match(t):
+                continue
+            if ctype == "photo":
+                ok2, _ = await self.gb.call("content_remove", {**self.app, "type": "photo", "content_id": cid})
+            else:
+                ok2, _ = await self.gb.call("content_change", {**self.app, "type": ctype, "content_id": cid, "status": "draft"})
+            n += ok2
+        if n:
+            self.step(f"{label} : anciens contenus", True, f"{n} retiré(s)")
+
     def status_for(self, it: ContentItem) -> str:
         return config.GOODBARBER_GENERATED_STATUS if it.generated else "published"
 
@@ -630,6 +667,7 @@ class McpPublisher:
         if not ctype:
             return
         cats, sid = await self.ensure_categories(ctype, page)
+        await self.clean_previous(ctype, cats, sid, {norm(it.title[:250]) for it in items}, s.title)
         if ctype == "photo":
             name = norm(self.plan.app_name)
             good = [it for it in items if usable_image(it.image_url) and not BOILERPLATE.search(it.title)
@@ -891,11 +929,30 @@ class McpPublisher:
         self.step(label, n > 0, f"{n} réglage(s) appliqué(s)" if n else "aucun réglage accepté (voir mcp_debug.json)")
         return n
 
+    async def home_title(self, data: Any) -> None:
+        """Titre de la barre du haut de l'accueil (sinon il garde le nom du modèle, ex. « app generateur »)."""
+        home = next((p for p in pages_of(data) if str(p.get("type")) == "home"), None)
+        if not home or not home.get("id"):
+            return
+        tgt = {"scope": "page", "page": str(home["id"])}
+        opts = [o for o in await self.options(tgt, ("texts",)) if o.get("intent") == "texts"]
+        title = self.plan.app_name[:30]
+
+        def pick(o):
+            key = norm(f"{o.get('item')} {o.get('label')}")
+            return title if ("title" in key or "titre" in key or "header" in key) and isinstance(o.get("current"), str) \
+                and o.get("current") != title else None
+        n = await self.apply_options(tgt, opts, pick, "titre de l'accueil") if opts else 0
+        if not n:  # pas d'option de texte lue : on tente le nom de la page d'accueil
+            await self.call("myapp_change", {"target": tgt, "changes": [{"intent": "name", "value": title}]},
+                            "titre de l'accueil", quiet_ok=True)
+
     async def home_layout(self) -> None:
         """Accueil façon vraie app : héros (nom, photo, accroche, bouton) en haut, nos rubriques, mentions en bas."""
         ok, data = await self.gb.call("myapp_get_app", self.app)
         if not ok:
             return
+        await self.home_title(data)
         blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]
                   if isinstance(b, dict)]
         pages = {str(p.get("id")): p for p in pages_of(data)}

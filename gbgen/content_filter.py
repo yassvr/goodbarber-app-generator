@@ -50,6 +50,9 @@ def clean_sections(sections, log=lambda *_: None):
         keep = []
         for it in s.items:
             r = item_reason(it)
+            if not r and re.search(r"[\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]", it.title or ""):
+                log(f"   · retiré de « {s.title} » (langue étrangère) : {it.title[:60]}")
+                continue
             if not r and getattr(s.type, "value", s.type) in ("article", "events"):
                 from .sources.search import DIRECTORY_HOSTS
                 u = f"{it.source_url or ''} {it.link or ''}".lower()

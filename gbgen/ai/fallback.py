@@ -180,7 +180,10 @@ def analyze(inp: BusinessInput, ev: Evidence) -> "Analysis":
 def _good_image(a, name: str) -> bool:
     """Écarte les images d'autres personnes / lieux (pages-annuaires) et les visuels génériques."""
     u = (a.url or "").lower()
-    if any(w in u for w in ("og-default", "apple-touch-icon", "favicon", "/icons/", "logo-default")):
+    if any(w in u for w in ("og-default", "apple-touch-icon", "favicon", "/icons/", "logo-default", "placeholder",
+                            "illustration", "clipart", "picto", "sprite", "avatar", "icon-", "-icon", "vector", ".svg")):
+        return False
+    if re.search(r"[\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF]", a.alt or ""):
         return False
     alt = (a.alt or "").strip()
     if not alt or alt.lower().startswith("og:") or about_entity(alt, name):
@@ -341,7 +344,15 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
         for i, a in enumerate(imgs[:12], 1):
             alt = (a.alt or "").strip()
             good = alt and not alt.startswith("og:") and len(alt) > 3 and _ascii(alt) != _ascii(name) and _ascii(alt) not in used_t
-            t = alt[:80] if good else f"Photo {i}"
+            if good:
+                t = alt[:80]
+            else:  # titre de la page d'où vient la photo (« Planning des cours »), sinon le nom de l'entité
+                page_t = next((s.title for s in web if s.url == a.source_url and s.title), "")
+                page_t = re.split(r"\s[|\-–:]\s", page_t)[0].strip() if page_t else ""
+                t = page_t if page_t and _ascii(page_t) != _ascii(name) else name
+                base, k = t, 2
+                while _ascii(t) in used_t:
+                    t, k = f"{base} ({k})", k + 1
             used_t.add(_ascii(t))
             items.append(ContentItem(title=t, image_url=a.url, source_url=a.source_url))
         out.append(Section(id="gallery", title="Galerie", type=SectionType.gallery, icon="image",

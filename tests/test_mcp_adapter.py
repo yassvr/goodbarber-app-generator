@@ -27,7 +27,9 @@ class FakeGB:
                                     '{"id": "3", "name": "Actualités", "type": "articles"}], '
                                     '"home_blocks": [{"id": "9", "type": "content", "page": "2"}]}'}
         if name == "myapp_get_app":
-            part = args["target"]["part"]
+            part = args["target"].get("part")
+            if part is None:  # page, bloc d'accueil… : pas de réglage lu dans ce faux serveur
+                return True, {"addresses": []}
             if part == "palette":
                 return True, {"addresses": [{"intent": "colors", "item": "main.color_1", "label": "Main color 1", "detail": "color", "current": "#000000"},
                                             {"intent": "colors", "item": "header.title", "label": "Header title", "detail": "color", "current": "#FFFFFF"}]}
