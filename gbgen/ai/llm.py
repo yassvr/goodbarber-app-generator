@@ -204,14 +204,45 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
     raise RuntimeError(f"Gemini : réponse JSON invalide ou service indisponible ({str(last)[:200]})")
 
 
+def _openai_models(name: str) -> list[str]:
+    """Modèles essayés dans l'ordre pour un service compatible OpenAI (Groq : modèle principal puis secours)."""
+    if name == "groq":
+        extra = [m.strip() for m in config.GROQ_FALLBACK_MODELS.split(",") if m.strip()]
+        return list(dict.fromkeys([config.GROQ_MODEL] + extra))
+    return [COMPAT[name]()[2]]
+
+
 def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int, name: str = "openai",
                        endpoint: tuple[str, str, str] | None = None, temperature: float | None = None) -> T:
-    """Service compatible OpenAI (ChatGPT, Groq...) en mode JSON : le schéma est donné dans la consigne,
-    puis validé (lecture tolérante). Requête trop grosse pour l'offre gratuite : sources raccourcies."""
+    """Service compatible OpenAI (ChatGPT, Groq...) en mode JSON. Sans `endpoint`, Groq essaie son modèle
+    principal puis ses modèles de secours (ex. GPT-OSS 120B vide ou saturé -> Qwen -> GPT-OSS 20B)."""
+    if endpoint:
+        return _openai_call(model, system, prompt, max_tokens, name, *endpoint, temperature=temperature)
+    key, base, _ = COMPAT[name]()
+    errors = []
+    for mdl in _openai_models(name):
+        try:
+            out = _openai_call(model, system, prompt, max_tokens, name, key, base, mdl, temperature=temperature)
+            if errors:
+                log_error(f"{name} secours", f"réponse obtenue avec {mdl}")
+            return out
+        except Exception as e:  # noqa: BLE001 - modèle suivant
+            log_error(f"{name} {mdl} abandonné", repr(e))
+            errors.append(f"{mdl}: {str(e)[:100]}")
+    raise RuntimeError(f"{name} : réponse invalide ou service indisponible ({' | '.join(errors)[:300]})")
+
+
+def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name: str,
+                 key: str, base: str, mdl: str, temperature: float | None = None) -> T:
+    """Un modèle donné, en mode JSON : le schéma est donné dans la consigne, puis validé (lecture tolérante).
+    Requête trop grosse pour l'offre gratuite (Groq : jetons par minute) : budget de sortie puis consigne réduits.
+    Modèle qui « réfléchit » et rend une réponse vide : réflexion réduite et budget agrandi."""
     import httpx
 
-    key, base, mdl = endpoint or COMPAT[name]()  # endpoint = (clé, adresse, modèle) explicites (ex. juges)
     schema = json.dumps(_inline_refs(model.model_json_schema()), ensure_ascii=False)
+    reasoning = bool(re.search(r"gpt-oss|qwen3|deepseek-r1|o\d", mdl, re.I))
+    if reasoning:
+        max_tokens = max(max_tokens, 4000)  # la réflexion consomme une partie du budget
 
     def body(p: str) -> dict:
         b = {"model": mdl,
@@ -223,32 +254,50 @@ def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int
         if temperature is not None:
             b["temperature"] = temperature
         if "gpt-oss" in mdl:
-            # modèle qui « réfléchit » : sans ça, la réflexion peut épuiser le budget et la réponse revient vide
-            b["reasoning_effort"] = "low"
+            b["reasoning_effort"] = "low"  # sinon la réflexion peut épuiser le budget et la réponse revient vide
         if "qwen" in mdl.lower() and "groq.com" in base:
             b["reasoning_format"] = "hidden"  # Qwen 3 réfléchit : on ne garde que la réponse JSON
         return b
 
     last: Exception | None = None
     cur = prompt
-    for wait in (2, 5, None):
+    waits = iter((2, 5, 10))
+    for _ in range(7):
         try:
             r = httpx.post(f"{base}/chat/completions", json=body(cur), timeout=120,
                            headers={"Authorization": f"Bearer {key}"})
         except httpx.TransportError as e:
             last = e
-            if wait is None:
+            w = next(waits, None)
+            if w is None:
                 break
-            time.sleep(wait)
+            time.sleep(w)
             continue
-        too_big = r.status_code == 413 or (r.status_code == 429 and re.search(r"too large|tokens per minute|TPM", r.text, re.I))
-        if too_big and len(cur) > 6000:
-            cur = cur[: int(len(cur) * 0.55)]  # le résumé des sources est en tête : on coupe la fin
-            log_error(f"{name} {mdl} requête trop grosse", f"consigne réduite à {len(cur)} caractères")
-            continue
-        if r.status_code in (429, 500, 502, 503, 504) and wait is not None:
+        too_big = r.status_code == 413 or (r.status_code == 429 and re.search(r"too large|Requested \d+", r.text, re.I))
+        if too_big:
+            last = RuntimeError(f"HTTP {r.status_code} requête trop grosse")
+            log_error(f"{name} {mdl} requête trop grosse", r.text[:600])
+            m = re.search(r"Limit (\d+), Requested (\d+)", r.text)
+            over = int(m.group(2)) - int(m.group(1)) if m else None
+            # 1) moins de place réservée à la réponse (jamais sous 2500), 2) consigne raccourcie par la fin
+            if max_tokens > 2500:
+                cut = over + 200 if over else max_tokens // 2
+                max_tokens = max(2500, max_tokens - cut)
+                over = (over - cut) if over else None
+                if over is not None and over <= 0:
+                    continue
+            if len(cur) > 3000:
+                keep = 1 - min(0.6, ((over or 0) * 4 + 1500) / len(cur)) if over else 0.55
+                cur = cur[: int(len(cur) * keep)]  # le résumé des sources est en tête : on coupe la fin
+                continue
+            break
+        if r.status_code in (429, 500, 502, 503, 504):
+            last = RuntimeError(f"HTTP {r.status_code}")
             log_error(f"{name} {mdl} HTTP {r.status_code}", r.text[:1000])
-            time.sleep(wait)
+            w = next(waits, None)
+            if w is None:
+                break
+            time.sleep(w)
             continue
         if r.status_code >= 400:
             log_error(f"{name} {mdl} HTTP {r.status_code}", r.text[:2000])
@@ -258,12 +307,12 @@ def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int
         text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()  # réflexion éventuelle laissée dans la réponse
         if not text:
             reason = choice.get("finish_reason")
+            last = RuntimeError(f"réponse vide (finish_reason={reason})")
             log_error(f"{name} {mdl} réponse vide", f"finish_reason={reason}")
             if reason == "length" and max_tokens < 16000:
                 max_tokens = min(max_tokens * 2, 16000)  # budget épuisé (souvent en réflexion) : on l'agrandit
                 continue
-            last = RuntimeError(f"réponse vide (finish_reason={reason})")
-            if wait is None:
+            if next(waits, None) is None:
                 break
             continue
         try:
@@ -271,9 +320,9 @@ def _structured_openai(model: Type[T], system: str, prompt: str, max_tokens: int
         except Exception as e:  # noqa: BLE001
             last = e
             log_error(f"{name} {model.__name__} invalide", f"{e}\n--- réponse ---\n{text[:20000]}")
-            if wait is None:
+            if next(waits, None) is None:
                 break
-    raise RuntimeError(f"{name} : réponse invalide ou service indisponible ({str(last)[:200]})")
+    raise RuntimeError(f"{mdl} : {str(last)[:200] if last else 'pas de réponse'}")
 
 
 def _structured_anthropic(model: Type[T], system: str, prompt: str, max_tokens: int, tool_name: str) -> T:

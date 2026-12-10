@@ -27,6 +27,8 @@ OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstr
 # Groq : gratuit (avec limites), compatible OpenAI ; secours conseillé quand Gemini est indisponible
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+# modèles Groq de secours si le principal rend une réponse vide ou est saturé (séparés par des virgules)
+GROQ_FALLBACK_MODELS = os.getenv("GROQ_FALLBACK_MODELS", "qwen/qwen3.8-27b,openai/gpt-oss-20b")
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 
 # Mistral (offre gratuite « Experiment », clé sur console.mistral.ai) : juge IA
