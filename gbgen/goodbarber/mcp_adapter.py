@@ -161,6 +161,9 @@ def pages_of(app_data: Any) -> list[dict]:
 
 # titres qui ne sont pas du contenu (catégorie par défaut, modèle vide)
 PLACEHOLDER_TITLE = re.compile(r"^(cat[ée]gorie principale|main category|untitled|sans titre|new article|nouvel article|photo \d+|image \d+|img[_ -]?\d+)$", re.I)
+CATEGORY_TITLE = re.compile(r"^(cat[ée]gorie principale|main category)$", re.I)
+CONTENT_KEYS = {"content_id", "photo_id", "status", "date", "summary", "blocks", "url", "image", "image_url",
+                "created_at", "published_at", "starts_at", "latitude", "player_embed"}
 NON_LATIN = re.compile(r"[\u0370-\u03FF\u0400-\u04FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
 
 
@@ -382,12 +385,19 @@ class McpPublisher:
         self.preview_url: str | None = None
         self.ours: set[str] = set()
         self.used_ids: set[str] = set()
+        self._photo_shape: tuple | None = None
+        self._photo_err_noted = False
         self.created_app_id: str | None = None  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
     def step(self, name: str, ok: bool, detail: Any = "") -> None:
         d = detail if isinstance(detail, str) else str(detail)
         self.steps.append({"step": name, "ok": ok, "detail": d[:500]})
         self.log(f"  {'✅' if ok else '❌'} {name}" + ("" if ok else f" : {d[:200]}"))
+
+    def info(self, name: str, detail: str) -> None:
+        """Étape sautée sans gravité (réglage absent du serveur) : notée, mais pas comptée comme un échec."""
+        self.steps.append({"step": name, "ok": True, "info": True, "detail": detail[:500]})
+        self.log(f"  ℹ️ {name} : {detail[:200]}")
 
     async def call(self, tool: str, args: dict, label: str | None = None, quiet_ok=False):
         ok, data = await self.gb.call(tool, {**self.app, **args} if tool.startswith(("myapp_", "content_")) else args)
@@ -624,6 +634,9 @@ class McpPublisher:
         ok, added = await self.call("myapp_add", {"add": {"kind": "category", "in": page_name, "name": page_name}},
                                     f"catégorie {page_name}")
         cid = as_int(find_id(added, ("category_id", "id"))) if ok else None
+        if ok and not cid:  # réponse en texte libre : « category 123 ... »
+            m = re.search(r"categor\w*\W{0,5}(?:id\W{0,5})?(\d{3,})", json.dumps(added, ensure_ascii=False), re.I)
+            cid = as_int(m.group(1)) if m else None
         if cid:
             return [cid], sid
         ok, data = await self.gb.call("content_get", {**self.app, "type": "section", "section_type": ctype})
@@ -638,6 +651,7 @@ class McpPublisher:
         keep |= {norm(self.plan.app_name)}
         for ctype in ("article", "video", "event", "photo", "map"):
             items: dict[int, str] = {}
+            secs: dict[int, int | None] = {}
             for page_no in range(1, 11):
                 args = {**self.app, "type": ctype, "status": "published", "per_page": 100, "page": page_no}
                 ok, data = await self.gb.call("content_get", args)
@@ -653,9 +667,13 @@ class McpPublisher:
                 for d in walk(data):
                     if id(d) in nested or not isinstance(d.get("title"), str) or ("category_id" in d and "content_id" not in d):
                         continue
-                    cid = as_int(d.get("content_id") or d.get("id"))
+                    if CATEGORY_TITLE.match(d["title"].strip()) and not (CONTENT_KEYS & set(d)):
+                        continue  # objet catégorie (« Catégorie principale »), pas un contenu
+                    cid = as_int(d.get("content_id") or d.get("photo_id") or d.get("id"))
                     if cid and cid not in items:
                         items[cid] = d["title"].strip()
+                        secs[cid] = as_int(d.get("section_id") or (d.get("section") or {}).get("id")
+                                           if isinstance(d.get("section"), dict) else d.get("section_id"))
                         new += 1
                 if new < 100:
                     break
@@ -668,13 +686,33 @@ class McpPublisher:
                     kept_titles.add(norm(t))
                     continue
                 if ctype == "photo":
-                    ok2, _ = await self.gb.call("content_remove", {**self.app, "type": "photo", "content_id": cid})
+                    ok2 = await self.remove_photo(cid, secs.get(cid))
                 else:
                     ok2, _ = await self.gb.call("content_change", {**self.app, "type": ctype, "content_id": cid,
                                                                    "status": "draft"})
                 n += ok2
             if items:
                 self.step(f"nettoyage {ctype}", True, f"{len(items)} publié(s), {n} retiré(s), {len(kept_titles)} gardé(s)")
+
+    async def remove_photo(self, cid: int, sid: int | None) -> bool:
+        """Suppression d'une photo : la forme d'appel acceptée par le serveur est retenue pour les suivantes ;
+        sinon on la passe en brouillon. La première erreur est notée pour le débogage."""
+        shapes = [{"content_id": cid}, {"content_ids": [cid]}, {"photo_id": cid}]
+        if sid:
+            shapes.insert(1, {"content_id": cid, "section_id": sid})
+        tries = [("content_remove", sh) for sh in shapes] + [("content_change", {"content_id": cid, "status": "draft"})]
+        tries.sort(key=lambda t: (t[0], tuple(t[1])) != self._photo_shape)  # forme déjà acceptée en premier
+        first_err = None
+        for k, (tool, sh) in enumerate(tries):
+            ok, data = await self.gb.call(tool, {**self.app, "type": "photo", **sh})
+            if ok:
+                self._photo_shape = (tool, tuple(sh))
+                return True
+            first_err = first_err or data
+        if not self._photo_err_noted:
+            self._photo_err_noted = True
+            self.step("suppression des photos", False, first_err)
+        return False
 
     def status_for(self, it: ContentItem) -> str:
         return config.GOODBARBER_GENERATED_STATUS if it.generated else "published"
@@ -738,15 +776,15 @@ class McpPublisher:
             for it in items:
                 self.count(it)
             return
-        if not cats:
+        if not cats and not sid:
             self.step(f"contenu {s.title}", False, "aucune catégorie lue pour cette page")
             return
         for it in items:
             if PLACEHOLDER_TITLE.match((it.title or "").strip()):
                 self.stats["skipped"] += 1
                 continue
-            args: dict[str, Any] = {"type": ctype, "title": it.title[:250], "category_ids": cats[:1],
-                                    "status": self.status_for(it)}
+            args: dict[str, Any] = {"type": ctype, "title": it.title[:250], "status": self.status_for(it),
+                                    **({"category_ids": cats[:1]} if cats else {"section_id": sid})}
             if it.summary:
                 args["summary"] = it.summary[:500]
             if ctype == "event":
@@ -1008,7 +1046,7 @@ class McpPublisher:
             self.step("barre d'onglets", done > 0, f"{done} onglet(s) vers nos rubriques ({part})" if done
                       else "onglets non modifiables (voir mcp_debug.json)")
             return
-        self.step("barre d'onglets", False, "réglages des onglets introuvables : rubriques accessibles via Menu et le héros")
+        self.info("barre d'onglets", "non réglable par le serveur : rubriques accessibles via Menu et le héros")
 
     async def home_title(self, data: Any) -> None:
         """Titre de la barre du haut de l'accueil (sinon il garde le nom du modèle, ex. « app generateur »)."""
@@ -1026,15 +1064,18 @@ class McpPublisher:
         n = await self.apply_options(tgt, opts, pick, "titre de l'accueil") if opts else 0
         if n:
             return
-        # « name » renomme l'app : la page d'accueil se renomme avec l'intent page_set (forme essayée tour à tour)
-        for ch in ({"intent": "page_set", "item": "name", "value": title},
-                   {"intent": "page_set", "value": {"name": title}},
-                   {"intent": "page_set", "value": title}):
-            ok, data2 = await self.gb.call("myapp_change", {**self.app, "target": tgt, "changes": [ch]})
-            if ok:
-                self.step("titre de l'accueil", True, title)
-                return
-        self.step("titre de l'accueil", False, data2)
+        # pas de champ titre : on essaie les intents que le serveur annonce pour une page (name, title)
+        ok, err = await self.gb.call("myapp_change", {**self.app, "target": tgt, "changes": [
+            {"intent": "__liste__", "value": title}]})
+        allowed = set(re.findall(r"[a-z_]+", str(err).split("one of", 1)[-1])) if not ok else set()
+        for intent in ("title", "name"):
+            if intent in allowed:
+                ok, _ = await self.gb.call("myapp_change", {**self.app, "target": tgt,
+                                                            "changes": [{"intent": intent, "value": title}]})
+                if ok:
+                    self.step("titre de l'accueil", True, title)
+                    return
+        self.info("titre de l'accueil", "non modifiable par le serveur")
 
     async def home_layout(self) -> None:
         """Accueil façon vraie app : héros (nom, photo, accroche, bouton) en haut, nos rubriques, mentions en bas."""
