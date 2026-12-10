@@ -81,7 +81,7 @@ def test_publish_with_fake_server():
     ev = next(c for c in content if c["type"] == "event")
     assert ev["all_day"] and ev["starts_at"].startswith("2026-12-20")
     art = [c for c in content if c["type"] == "article"]
-    assert "Source" in art[0]["blocks"][-1]["text"] and "automatiquement" in art[1]["blocks"][-1]["text"]
+    assert "Source" in art[0]["blocks"][-1]["text"] and "automatiquement" not in art[1]["blocks"][-1]["text"]
     col = next(c for c in gb.calls if c[0] == "myapp_change" and c[1]["target"].get("part") == "palette")
     # couleur 1 = liens et accents (marque) ; le fond des contenus (couleur 4) reste blanc
     assert {"intent": "colors", "item": "main.color_1", "detail": "color", "value": "#112233"} in col[1]["changes"]
@@ -100,7 +100,7 @@ def test_publish_with_fake_server():
 def test_helpers():
     assert parse_date("2026-12-20T20:00")[0].hour == 20
     assert parse_date("n'importe quoi")[0] is None
-    assert provenance_html(ContentItem(title="x", generated=True)).startswith("<p><em>Texte")
+    assert provenance_html(ContentItem(title="x", generated=True)) == ""
 
 
 def test_sensitive_content_never_published():

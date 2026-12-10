@@ -330,9 +330,8 @@ def provenance_html(it: ContentItem) -> str:
     src = it.source_url or it.link or ""
     dom = (urlparse(src).netloc or "").removeprefix("www.") if src.startswith("http") else ""
     # nom du site en texte simple : les liens sont retirés par certains blocs GoodBarber (« Source : » vide)
-    if it.generated:
-        base = "Texte rédigé automatiquement à partir des informations publiques"
-        return f"<p><em>{base}" + (f" ({html.escape(dom)})" if dom else "") + ".</em></p>"
+    if it.generated:  # pas de mention « texte généré » sous les textes (choix de l'équipe) ; la trace reste dans le plan
+        return ""
     return f"<p><em>Source : {html.escape(dom)}</em></p>" if dom else ""
 
 
