@@ -21,8 +21,9 @@ Log = Callable[[str], None]
 def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool = True,
         run_id: Optional[str] = None) -> AppPlan:
     rid = run_id or cache.make_run_id(inp.name, inp.url)
-    if fresh:
-        cache.clear(rid)
+    prev = cache.load(rid, "input") or {}
+    if fresh or sorted(prev.get("references") or []) != sorted(inp.references):
+        cache.clear(rid)  # nouveaux liens saisis : on recollecte
     cache.save(rid, "input", inp.model_dump())
     log(f"▶ Run {rid}")
 
@@ -50,8 +51,12 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         kinds[s.kind.value] = kinds.get(s.kind.value, 0) + 1
     log(f"   → {len(ev.sources)} sources {kinds}, {len(ev.images)} images, réseaux: {list(ev.socials)}")
 
-    # 2. Analyse
-    if (c := cache.load(rid, "analysis")) is not None:
+    # 2. Analyse (refaite si le type d'app choisi a changé depuis le cache)
+    c = cache.load(rid, "analysis")
+    if c is not None and inp.app_type and c.get("category_key") != inp.app_type:
+        c = None
+        cache.clear(rid, ["sections"])
+    if c is not None:
         an = Analysis.model_validate(c)
         log("2/5 Analyse (cache)")
     else:

@@ -79,7 +79,15 @@ CTA = {
 }
 
 
+# type d'app choisi dans le formulaire -> famille GoodBarber
+KIND_BY_TYPE = {"restaurant": "hospitality", "cafe": "hospitality", "hotel": "hospitality", "person": "person",
+                "municipality": "municipality", "association": "association", "sport": "sport", "brand": "brand",
+                "shop": "shop", "culture": "culture", "tourism": "tourism"}
+
+
 def entity_kind(plan: AppPlan) -> str:
+    if (t := getattr(plan.input, "app_type", None)) in KIND_BY_TYPE:  # le choix de l'utilisateur prime
+        return KIND_BY_TYPE[t]
     txt = norm(" ".join([plan.profile.category, plan.profile.summary[:300], " ".join(plan.profile.activities),
                          plan.input.description or ""]))
     for kind, keys in ENTITY:

@@ -51,6 +51,9 @@ def gather(inp: BusinessInput, log=lambda *_: None) -> Evidence:
             if src.kind == SourceKind.search:
                 src.kind = SourceKind.article
             ev.sources.append(src)
+        for host, net in website.SOCIAL_HOSTS.items():  # lien réseau saisi par l'utilisateur = profil officiel
+            if host in ref:
+                ev.socials[net] = ref
 
     ev.sources.extend(found)
     for s in found:

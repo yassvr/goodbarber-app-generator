@@ -43,7 +43,7 @@ export interface AppPlan {
   run_id: string;
   app_name: string;
   tagline: string;
-  input: { name: string; url?: string; description?: string; city?: string };
+  input: { name: string; url?: string; description?: string; city?: string; app_type?: string | null };
   profile: {
     summary: string;
     category: string;
@@ -70,5 +70,7 @@ export interface RunInput {
   description?: string;
   city?: string;
   references: string[];
+  app_type?: string;
+  details?: Record<string, string>;
   fresh: boolean;
 }

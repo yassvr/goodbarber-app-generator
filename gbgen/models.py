@@ -19,6 +19,10 @@ class BusinessInput(BaseModel):
     url: Optional[str] = None
     references: list[str] = Field(default_factory=list, description="Extra links: socials, articles, directories")
     city: Optional[str] = None
+    # type d'app choisi dans le formulaire (= une clé de catégorie : restaurant, sport, person...) ; None = détection auto
+    app_type: Optional[str] = None
+    # infos propres au type, saisies dans le formulaire (ex. "Dates du festival" -> "12-14 juillet")
+    details: dict[str, str] = Field(default_factory=dict)
 
 
 # ---------- Sources ----------

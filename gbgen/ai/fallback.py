@@ -35,10 +35,12 @@ KEYWORDS = {
 
 
 def _all_text(inp: BusinessInput, ev: Evidence) -> str:
-    return (inp.description + " " + " ".join(s.title + " " + s.text for s in ev.sources)).lower()
+    return (inp.description + " " + " ".join(inp.details.values()) + " " + " ".join(s.title + " " + s.text for s in ev.sources)).lower()
 
 
 def guess_category(inp: BusinessInput, ev: Evidence) -> str:
+    if inp.app_type and (inp.app_type in KEYWORDS or inp.app_type in TEMPLATES):  # type choisi dans le formulaire
+        return inp.app_type
     text = _all_text(inp, ev)
     scores = {k: sum(text.count(w) for w in ws) for k, ws in KEYWORDS.items()}
     best = max(scores, key=scores.get)

@@ -22,11 +22,37 @@ SYSTEM = (
 )
 
 CATEGORIES = "restaurant, cafe, hotel, tourism, shop, association, sport, media, culture, health, person, brand, municipality, default"
+CATEGORY_KEYS = {c.strip() for c in CATEGORIES.split(",")}
+
+# libellé lisible du type d'app choisi par l'utilisateur, repris dans les prompts
+TYPE_LABELS = {
+    "restaurant": "restaurant / café", "cafe": "café / salon de thé", "hotel": "hôtel / hébergement",
+    "tourism": "tourisme / loisirs", "shop": "commerce / boutique", "association": "association",
+    "sport": "salle de sport / club sportif", "media": "média", "culture": "événement / festival / lieu culturel",
+    "health": "santé / bien-être", "person": "artiste / personnalité", "brand": "marque",
+    "municipality": "mairie / collectivité",
+}
+
+
+def chosen_type(inp: BusinessInput) -> Optional[str]:
+    """Type d'app imposé par l'utilisateur (clé de catégorie valide), sinon None."""
+    t = (inp.app_type or "").strip().lower()
+    return t if t in CATEGORY_KEYS and t != "default" else None
+
+
+def type_hint(inp: BusinessInput) -> str:
+    t = chosen_type(inp)
+    if not t:
+        return ""
+    return (f"\n\n# Type d'app choisi par l'utilisateur : {TYPE_LABELS.get(t, t)} (category_key = {t})\n"
+            "Ce choix est une consigne forte : garde cette catégorie, et lis les sources dans ce sens "
+            "(en cas d'homonyme, retiens l'entité qui correspond à ce type).")
 
 
 def evidence_digest(inp: BusinessInput, ev: Evidence, max_chars: int = 30000) -> str:
     parts = [f"# Entreprise: {inp.name}", f"Description fournie: {inp.description or '(aucune)'}",
              f"Site: {inp.url or '(inconnu)'}", f"Ville: {inp.city or '(inconnue)'}",
+             *(f"{k}: {v}" for k, v in inp.details.items() if v),
              f"Réseaux sociaux trouvés: {ev.socials}", f"Contact: {ev.contact}", f"Logo: {ev.logo_url}"]
     parts.append("\n# Images disponibles (utilise ces URLs exactes)")
     for i, a in enumerate(ev.images[:25]):
@@ -61,18 +87,31 @@ class SectionsPlan(BaseModel):
 def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None) -> Analysis:
     if not llm.available():
         log("  (pas de clé IA: analyse heuristique)")
-        return fallback.analyze(inp, ev)
+        return force_type(inp, fallback.analyze(inp, ev), log)
     log("  IA: analyse de l'activité et des publics...")
     prompt = (
         evidence_digest(inp, ev)
         + "\n\nAnalyse cette entreprise: résumé, catégorie, activités, publics cibles et leurs besoins, "
           "ton de communication, faits clés vérifiés. Propose un nom d'app et un slogan."
+        + type_hint(inp)
     )
     try:
-        return llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
+        an = llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
     except Exception as e:  # noqa: BLE001 - clé invalide, quota, réseau : on continue sans IA
         log(f"  ⚠ IA indisponible ({str(e)[:120]}) : analyse heuristique")
-        return fallback.analyze(inp, ev)
+        return force_type(inp, fallback.analyze(inp, ev), log)
+    return force_type(inp, an, log)
+
+
+def force_type(inp: BusinessInput, an: "Analysis", log=lambda *_: None) -> "Analysis":
+    """Le type choisi dans le formulaire l'emporte sur la catégorie détectée."""
+    t = chosen_type(inp)
+    if t and an.category_key != t:
+        log(f"  Type choisi : {TYPE_LABELS.get(t, t)} (détecté : {an.category_key})")
+        an.category_key = t
+    if t and t not in an.profile.category.lower():
+        an.profile.category = f"{t} ({an.profile.category})" if an.profile.category else t
+    return an
 
 
 def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identity: VisualIdentity,
@@ -96,6 +135,7 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
         + (f"\nRubriques attendues pour ce type d'activité (si une page source existe) : "
            + ", ".join(t[1] for t in fallback.TEMPLATES.get(analysis.category_key, [])) + "."
            if fallback.TEMPLATES.get(analysis.category_key) else "")
+        + type_hint(inp)
     )
     try:
         out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
