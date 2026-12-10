@@ -94,3 +94,19 @@ def test_helpers():
     assert parse_date("2026-12-20T20:00")[0].hour == 20
     assert parse_date("n'importe quoi")[0] is None
     assert provenance_html(ContentItem(title="x", generated=True)).startswith("<p><em>Texte")
+
+
+def test_sensitive_content_never_published():
+    class GB(FakeGB):
+        async def _call(self, name, args):
+            if name == "content_get" and args.get("status") == "published":
+                return True, {"status": "ok", "text": '{"items": [{"id": 55, "title": "Hommage au chef décédé"}]}'}
+            return await super()._call(name, args)
+
+    pl = plan()
+    pl.sections[0].items.append(ContentItem(title="Le chef meurt dans un accident", body="x"))
+    gb = GB()
+    asyncio.run(McpPublisher(gb, pl, log=lambda *_: None).run())
+    titles = [c[1].get("title") for c in gb.calls if c[0] == "content_add"]
+    assert "Le chef meurt dans un accident" not in titles
+    assert ("content_change", {"app": "123", "type": "article", "content_id": 55, "status": "draft"}) in gb.calls

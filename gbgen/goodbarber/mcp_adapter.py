@@ -23,7 +23,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import config
+from ..cache import run_dir
+from ..content_filter import clean_sections, sensitive_reason
 from ..models import AppPlan, ContentItem, Section, SectionType
+from . import mcp_client
 from .mcp_client import GoodBarberMCP, run_async
 
 # Type de page GoodBarber (myapp_add, add.type) pour chaque type de section du plan
@@ -277,7 +280,7 @@ class McpPublisher:
                 (("background", "fond", "bg"), i.background), (("text", "texte", "font", "content"), i.text)]
         changes = []
         for d in walk(pal) if ok else []:
-            item = d.get("item") or d.get("name")
+            item = d.get("item")
             if not item or d.get("intent") not in (None, "colors"):
                 continue
             label = norm(f"{item} {d.get('label', '')}")
@@ -298,7 +301,7 @@ class McpPublisher:
                                                          "intent": "fonts"})
         changes, seen = [], set()
         for d in walk(typo) if ok else []:
-            item = d.get("item") or d.get("name")
+            item = d.get("item")
             if not item or item in seen or d.get("intent") not in (None, "fonts"):
                 continue
             seen.add(item)
@@ -310,9 +313,13 @@ class McpPublisher:
                             f"polices ({len(changes)})")
         else:
             self.step("polices", False, f"typographie non reconnue, à régler à la main : {str(typo)[:300]}")
-        if is_public_url(i.logo_url):
-            await self.call("myapp_change", {"target": {"scope": "app"}, "changes": [{"intent": "logo", "value": i.logo_url}]},
-                            "logo")
+        site = urlparse(p.input.url or "").hostname or ""
+        logo_host = urlparse(i.logo_url or "").hostname or ""
+        if is_public_url(i.logo_url) and site and logo_host.removeprefix("www.").endswith(site.removeprefix("www.")):
+            await self.call("myapp_change", {"target": {"scope": "app", "part": "header"},
+                                             "changes": [{"intent": "logo", "value": i.logo_url}]}, "logo")
+        elif i.logo_url:
+            self.step("logo", True, f"ignoré : {logo_host or i.logo_url} n'est pas le site de l'établissement")
 
     # 3. pages
     async def existing_pages(self) -> dict[str, dict]:
@@ -447,16 +454,12 @@ class McpPublisher:
                 self.count(it)
 
     async def social_pages(self, existing: dict) -> None:
+        # Le MCP refuse encore les pages facebook_link, instagram_link... (missing_option) :
+        # elles demandent le compte à l'ajout. On les liste pour les ajouter dans le back-office.
         socials = (self.plan.evidence_summary or {}).get("socials") or {}
-        for net, url in socials.items():
-            ptype = SOCIAL_PAGE.get(norm(net))
-            if not ptype:
-                continue
-            page = await self.add_page(net.capitalize(), ptype, existing)
-            if page and url:
-                await self.call("myapp_change", {"target": {"scope": "page", "page": page.get("id") or page["name"]},
-                                                 "changes": [{"intent": "link", "value": {"url": url}}]},
-                                f"lien {net}")
+        todo = [f"{net} ({url})" for net, url in socials.items() if SOCIAL_PAGE.get(norm(net))]
+        if todo:
+            self.step("réseaux sociaux", True, "à ajouter dans le back-office : " + ", ".join(todo))
 
     async def set_visible(self, target: dict, label: str) -> bool:
         """Masque une page ou un bloc (annulable avec myapp_undo, rien n'est supprimé)."""
@@ -473,8 +476,8 @@ class McpPublisher:
         """L'app part d'un modèle GoodBarber (pages et blocs d'accueil de démo) : on masque ce qui
         ne vient pas de notre plan, et on met nos pages de contenu sur l'accueil."""
         ok, data = await self.gb.call("myapp_get_app", self.app)
-        if not ok:
-            self.step("nettoyage du modèle", False, data)
+        if not ok or not pages_of(data):
+            self.step("nettoyage du modèle", False, data if not ok else f"pages non lues : {str(data)[:300]}")
             return
         keep_types = {"home", "settings", "customer_account", "legal", "search", "more_tab", "shopping_bag"}
         keep_names = ("home", "accueil", "settings", "réglages", "paramètres", "my account", "mon compte",
@@ -496,8 +499,8 @@ class McpPublisher:
         blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]]
         our_ids = {str(p.get("id")) for p in mine}
         for b in blocks:
-            if isinstance(b, dict) and b.get("type") == "content" and b.get("published", True) \
-                    and str(b.get("page")) not in our_ids:
+            if isinstance(b, dict) and b.get("type") not in ("legal", "copyright", "login_button") \
+                    and b.get("published", True) and str(b.get("page")) not in our_ids:
                 await self.set_visible({"scope": "home_block", "item": str(b.get("id"))},
                                        f"bloc d'accueil modèle {b.get('header_title') or b.get('name')}")
         shown = {str(b.get("page")) for b in blocks if isinstance(b, dict)}
@@ -508,9 +511,27 @@ class McpPublisher:
                                                       "source": str(p.get("id") or p.get("name"))}},
                                 f"bloc d'accueil {p.get('name')}")
 
+    async def unpublish_sensitive(self) -> None:
+        """Repasse en brouillon les contenus sensibles déjà publiés (faits divers d'un run précédent)."""
+        for ctype in ("article", "event"):
+            ok, data = await self.gb.call("content_get", {**self.app, "type": ctype, "status": "published",
+                                                          "per_page": 100})
+            if not ok:
+                continue
+            for d in walk(data):
+                cid, title = as_int(d.get("id") or d.get("content_id")), d.get("title")
+                if not cid or not isinstance(title, str):
+                    continue
+                r = sensitive_reason(title, str(d.get("summary") or d.get("leadin") or ""))
+                if r:
+                    await self.call("content_change", {"type": ctype, "content_id": cid, "status": "draft"},
+                                    f"retiré ({r}) : {title[:50]}")
+
     async def run(self) -> None:
         if not await self.resolve_app():
             return
+        for w in clean_sections(self.plan.sections, log=lambda *_: None):
+            self.step("filtre", True, w)
         await self.design()
         existing = await self.existing_pages()
         for s in self.plan.sections:
@@ -528,6 +549,7 @@ class McpPublisher:
                                                  "changes": [{"intent": "link", "value": {"url": self.plan.input.url}}]},
                                 f"lien {s.title}")
             await self.fill(s, page)
+        await self.unpublish_sensitive()
         if config.GOODBARBER_HIDE_TEMPLATE:
             await self.hide_template()
         ok, prev = await self.gb.call("myapp_get_preview", self.app)
@@ -541,10 +563,20 @@ class McpPublisher:
 
 
 async def publish_async(plan: AppPlan, log) -> dict:
-    async with GoodBarberMCP(log) as gb:
-        log(f"  MCP connecté : {len(gb.tools)} outils disponibles")
-        pub = McpPublisher(gb, plan, log)
-        await pub.run()
+    import json
+    mcp_client.DEBUG_LOG = []
+    try:
+        async with GoodBarberMCP(log) as gb:
+            log(f"  MCP connecté : {len(gb.tools)} outils disponibles")
+            pub = McpPublisher(gb, plan, log)
+            await pub.run()
+    finally:
+        try:  # toutes les réponses brutes du serveur, pour déboguer
+            (run_dir(plan.run_id) / "mcp_debug.json").write_text(
+                json.dumps(mcp_client.DEBUG_LOG, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+        except Exception:
+            pass
+        mcp_client.DEBUG_LOG = None
         return {"steps": pub.steps, "stats": pub.stats, "preview_url": pub.preview_url,
                 "app": pub.app.get("app") or config.GOODBARBER_APP_ID or ("brouillon" if pub.app.get("draft") else None)}
 

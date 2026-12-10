@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from . import cache
+from .content_filter import clean_sections
 from .ai import Analysis, analyze, design_sections
 from .goodbarber import get_adapter
 from .identity import build_identity
@@ -71,7 +72,9 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         cache.save(rid, "sections", [s.model_dump() for s in sections])
     log(f"   → {len(sections)} sections: {[s.title for s in sections]}")
 
-    warnings = []
+    # Filtre : jamais de faits divers (décès, accidents, procès...) dans une app vitrine
+    warnings = clean_sections(sections, log=log)
+    sections = [s for s in sections if s.items or s.type.value in ("home", "contact", "maps", "social", "links", "custom_page")]
     if not any(s.kind == SourceKind.website for s in ev.sources):
         warnings.append("Aucun site web exploité")
     if not ev.logo_url:

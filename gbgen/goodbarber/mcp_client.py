@@ -166,7 +166,8 @@ def _make_auth(log):
 
 # ---------- Lecture tolérante des réponses ----------
 def _unwrap(p: Any) -> Any:
-    """Le serveur renvoie souvent {"result": "<json en texte>"} : on décode ce texte."""
+    """Le serveur renvoie {"status": "ok", ..., "text": "<json en texte>"} (ou {"result": "..."}) :
+    on décode ce texte et on le fusionne avec le reste."""
     for _ in range(3):
         if isinstance(p, dict) and len(p) == 1 and isinstance(next(iter(p.values())), str):
             p = next(iter(p.values()))
@@ -176,6 +177,14 @@ def _unwrap(p: Any) -> Any:
                 continue
             except Exception:
                 pass
+        if isinstance(p, dict) and isinstance(p.get("text"), str) and p["text"].strip()[:1] in ("{", "["):
+            try:
+                inner = json.loads(p["text"])
+            except Exception:
+                break
+            rest = {k: v for k, v in p.items() if k != "text"}
+            p = {**rest, **inner} if isinstance(inner, dict) else {**rest, "items": inner}
+            continue
         break
     return p
 
@@ -238,7 +247,14 @@ class GoodBarberMCP:
         bad = bool(getattr(res, "isError", False) or getattr(res, "is_error", False))
         if isinstance(p, str) and p.lstrip().startswith("Refused"):
             bad = True
+        if isinstance(p, dict) and p.get("status") == "error":
+            bad = True
+        if DEBUG_LOG is not None:  # trace brute pour le débogage (runs/<id>/mcp_debug.json)
+            DEBUG_LOG.append({"tool": name, "args": args, "ok": not bad, "answer": p})
         return not bad, p
+
+
+DEBUG_LOG: list | None = None
 
 
 def run_async(coro):
