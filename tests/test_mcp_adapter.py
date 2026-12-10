@@ -121,3 +121,29 @@ def test_entity_kind_is_generic():
         p = plan()
         p.profile.category, p.profile.summary, p.input.description = "default", desc, desc
         assert entity_kind(p) == kind, desc
+
+
+def test_create_app_from_scratch(monkeypatch):
+    from gbgen import config
+    monkeypatch.setattr(config, "GOODBARBER_CREATE_APP", True)
+    draft = "dft_0123456789abcdef_" + "A" * 43
+
+    class GB(FakeGB):
+        async def _call(self, name, args):
+            if name.startswith("myapp_create") or name == "myapp_propose":
+                self.calls.append((name, args))
+            if name == "myapp_propose":
+                return True, {"looks": [{"theme": "321", "preview": "https://x"}], "optional_pages": ["Shop", "Blog"]}
+            if name == "myapp_create" and "base" in args:
+                return True, {"status": "ok", "text": '{"draft": "%s"}' % draft}
+            if name == "myapp_create":
+                return True, {"status": "ok", "app": {"id": "4700001", "name": "Chez Test"}}
+            return await super()._call(name, args)
+
+    gb = GB()
+    pub = McpPublisher(gb, plan(), log=lambda *_: None)
+    asyncio.run(pub.run())
+    create = [c[1] for c in gb.calls if c[0] == "myapp_create"]
+    assert create[0]["base"] == {"starter": "restaurant", "theme": "321"} and create[0]["drop_pages"] == ["Shop", "Blog"]
+    assert create[1] == {"draft": draft}
+    assert pub.app == {"app": "4700001"} and pub.created_app_id == "4700001"

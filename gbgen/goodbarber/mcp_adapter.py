@@ -16,7 +16,9 @@ Rappel GoodBarber : les changements de design/structure restent en brouillon jus
 """
 from __future__ import annotations
 
+import asyncio
 import html
+import json
 import re
 from datetime import datetime, timedelta
 from typing import Any
@@ -82,6 +84,14 @@ def entity_kind(plan: AppPlan) -> str:
         if any(k in txt for k in keys):
             return kind
     return "default"
+
+
+STARTER_BY_KIND = {"person": "content_creator", "municipality": "internal_communication", "association": "non_profit",
+                   "brand": "other_shop", "hospitality": "restaurant", "shop": "other_shop", "culture": "events",
+                   "tourism": "tourism"}
+REGISTER_BY_KIND = {"person": "expressive", "municipality": "institutional", "association": "warm",
+                    "brand": "elegant", "hospitality": "warm", "shop": "neutral", "culture": "editorial",
+                    "tourism": "natural"}
 
 
 # Catégorie du profil -> starter GoodBarber (pour la création d'app)
@@ -283,7 +293,8 @@ class McpPublisher:
         self.stats = {"collected": 0, "generated": 0, "skipped": 0}
         self.preview_url: str | None = None
         self.ours: set[str] = set()
-        self.used_ids: set[str] = set()  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
+        self.used_ids: set[str] = set()
+        self.created_app_id: str | None = None  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
     def step(self, name: str, ok: bool, detail: Any = "") -> None:
         d = detail if isinstance(detail, str) else str(detail)
@@ -321,29 +332,80 @@ class McpPublisher:
         return False
 
     async def create_app(self) -> bool:
+        """App neuve : myapp_propose (looks + pages facultatives) -> myapp_create (brouillon, sans les pages
+        facultatives) -> myapp_create avec le brouillon pour la garder dans le compte (le contenu l'exige)."""
         p = self.plan
-        cat = norm(p.profile.category + " " + " ".join(p.profile.activities))
-        starter = next((s for k, s in STARTER if k in cat), "other_content")
+        kind = entity_kind(p)
+        starter = STARTER_BY_KIND.get(kind) or next(
+            (s for k, s in STARTER if k in norm(p.profile.category + " " + " ".join(p.profile.activities))), "other_content")
         ok, prop = await self.gb.call("myapp_propose", {"starter": starter, "name": p.app_name[:30], "locale": "fr",
-                                                         "request": f"{p.app_name} : {p.profile.summary}"[:4000]})
+                                                         "register": REGISTER_BY_KIND.get(kind, "neutral")})
         if not ok:
             self.step("myapp_propose", False, prop)
             return False
         themes = [str(d["theme"]) for d in walk(prop) if re.fullmatch(r"\d+", str(d.get("theme", "")))]
-        themes += [str(d["id"]) for d in walk(prop) if re.fullmatch(r"\d+", str(d.get("id", ""))) and "preview" in " ".join(d)]
+        themes += [str(d["id"]) for d in walk(prop) if re.fullmatch(r"\d+", str(d.get("id", "")))
+                   and any(k in d for k in ("preview", "preview_url", "register", "look"))]
         if not themes:
             self.step("myapp_propose", False, f"aucun thème lu : {str(prop)[:300]}")
             return False
-        ok, res = await self.gb.call("myapp_create", {"base": {"starter": starter, "theme": themes[0]},
-                                                       "name": p.app_name[:30], "locale": "fr-FR"})
+        # pages que le starter permet d'enlever : on part le plus vide possible
+        droppable: list[str] = []
+        for d in walk(prop):
+            for k, v in d.items():
+                if isinstance(v, list) and any(w in k.lower() for w in ("drop", "optional", "removable")):
+                    droppable += [str(x.get("name") or x.get("id")) if isinstance(x, dict) else str(x) for x in v]
+        args = {"base": {"starter": starter, "theme": themes[0]}, "name": p.app_name[:30], "locale": "fr-FR"}
+        if droppable:
+            args["drop_pages"] = droppable[:50]
+        ok, res = await self.gb.call("myapp_create", args)
+        if not ok and droppable:  # une page refusée : on recrée sans drop_pages
+            args.pop("drop_pages")
+            ok, res = await self.gb.call("myapp_create", args)
         if not ok:
             self.step("myapp_create", False, res)
             return False
-        draft = next((d.get("draft") for d in walk(res) if str(d.get("draft", "")).startswith("dft_")), None)
-        app_id = None if draft else find_id(res, ("app", "app_id", "id"))
-        self.app = {"draft": draft} if draft else {"app": str(app_id)}
-        self.step("myapp_create", True, f"starter {starter}, thème {themes[0]}" + (" (brouillon)" if draft else f", app {app_id}"))
-        return bool(draft or app_id)
+        draft = next((str(d["draft"]) for d in walk(res) if str(d.get("draft", "")).startswith("dft_")), None)
+        if not draft:
+            m = re.search(r"dft_[0-9a-f]{16}_[A-Za-z0-9_-]{43}", json.dumps(res, default=str))
+            draft = m.group(0) if m else None
+        self.step("myapp_create", True, f"{kind} -> starter {starter}, look {themes[0]}, "
+                                        f"{len(droppable)} page(s) du modèle retirée(s)")
+        if not draft:
+            app_id = find_id(res, ("app", "app_id", "id"))
+            self.app = {"app": str(app_id)}
+            return bool(app_id)
+        # garder le brouillon dans le compte (le contenu ne peut pas être ajouté à un brouillon)
+        for attempt in range(30):  # jusqu'à ~5 min si GoodBarber demande de se connecter
+            ok, kept = await self.gb.call("myapp_create", {"draft": draft})
+            app_id = None
+            for d in walk(kept):
+                for k in ("app", "app_id", "id"):
+                    if re.fullmatch(r"\d{5,}", str(d.get(k, ""))):
+                        app_id = str(d[k])
+                        break
+                if app_id:
+                    break
+            if ok and app_id:
+                self.app = {"app": app_id}
+                self.created_app_id = app_id
+                self.step("app créée", True, f"{p.app_name} ({app_id})")
+                return True
+            link = re.search(r"https://\S+", json.dumps(kept, ensure_ascii=False, default=str))
+            if attempt == 0:
+                self.log("  GoodBarber demande de rattacher l'app à ton compte : ouvre ce lien, connecte-toi, "
+                         "puis attends (le programme réessaie tout seul).")
+                if link:
+                    self.log("  " + link.group(0).rstrip('"\\,}'))
+                    try:
+                        import webbrowser
+                        webbrowser.open(link.group(0).rstrip('"\\,}'))
+                    except Exception:
+                        pass
+            await asyncio.sleep(10)
+        self.step("app créée", False, f"l'app est restée en brouillon : {str(kept)[:300]}")
+        self.app = {"draft": draft}  # on applique au moins le design sur le brouillon
+        return True
 
     # 2. nom, couleurs, polices
     async def design(self) -> None:
@@ -860,6 +922,7 @@ async def publish_async(plan: AppPlan, log) -> dict:
             pass
         mcp_client.DEBUG_LOG = None
         return {"steps": pub.steps, "stats": pub.stats, "preview_url": pub.preview_url,
+                "created_app_id": pub.created_app_id,
                 "app": pub.app.get("app") or config.GOODBARBER_APP_ID or ("brouillon" if pub.app.get("draft") else None)}
 
 
