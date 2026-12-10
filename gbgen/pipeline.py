@@ -56,7 +56,7 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         cache.save(rid, "input", inp.model_dump())
     if c is not None:
         ev = Evidence.model_validate(c)
-        log("1/5 Sources (cache)")
+        log("1/6 Sources (cache)")
         if inp.city:  # le filtre des homonymes étrangers s'applique aussi au cache
             from .sources.search import is_foreign
             n = len(ev.sources)
@@ -65,7 +65,7 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
             if len(ev.sources) < n:
                 log(f"  ✕ {n - len(ev.sources)} source(s) étrangère(s) retirée(s) du cache")
     else:
-        log("1/5 Collecte des sources")
+        log("1/6 Collecte des sources")
         from .sources import gather
         ask_ = ask or (lambda *_: None)
         ev = gather(inp, log=log, ask=ask_)
@@ -104,15 +104,15 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
         cache.clear(rid, ["sections"])
     if c is not None:
         an = Analysis.model_validate(c)
-        log("2/5 Analyse (cache)")
+        log("2/6 Analyse (cache)")
     else:
-        log("2/5 Compréhension de l'activité et des publics")
+        log("2/6 Compréhension de l'activité et des publics")
         an = analyze(inp, ev, log=log, ask=ask)
         cache.save(rid, "analysis", an.model_dump())
     log(f"   → {an.profile.category} | publics: {[a.name for a in an.profile.audiences]}")
 
     # 3. Identité
-    log("3/5 Identité visuelle")
+    log("3/6 Identité visuelle")
     ident = build_identity(ev, an.category_key, log=log)
     if an.font_heading:
         ident.font_heading = an.font_heading
@@ -126,9 +126,9 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     # 4. Sections + contenu
     if (c := cache.load(rid, "sections")) is not None:
         sections = [Section.model_validate(x) for x in c]
-        log("4/5 Sections (cache)")
+        log("4/6 Sections (cache)")
     else:
-        log("4/5 Organisation des sections et du contenu")
+        log("4/6 Organisation des sections et du contenu")
         sections = design_sections(inp, ev, an, ident, log=log, ask=ask)
         cache.save(rid, "sections", [s.model_dump() for s in sections])
     # rubriques incontournables du type (tarifs, planning...) quand une page source existe, même si l'IA les a oubliées
@@ -150,17 +150,36 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     cache.save(rid, "app_plan", plan.model_dump())
     (cache.run_dir(rid) / "preview.html").write_text(render_preview(plan), encoding="utf-8")
 
-    # 5. GoodBarber
+    # 5. Juges IA : contrôle des données et de l'app AVANT publication, corrections, puis feu vert
+    from . import config, judge
+    allowed = True
+    if config.JUDGE_GATE and judge.available():
+        log("5/6 Contrôle par les juges IA")
+        cache.save(rid, "app_plan_brut", plan.model_dump())  # plan avant corrections, pour comparer
+        try:
+            fixed, allowed = judge.gate(rid, plan.model_dump(), ev.model_dump(), log=log, ask=ask)
+            plan = AppPlan.model_validate(fixed)
+            cache.save(rid, "app_plan", plan.model_dump())
+            (cache.run_dir(rid) / "preview.html").write_text(render_preview(plan), encoding="utf-8")
+        except Exception as e:  # noqa: BLE001 - un panel en panne ne bloque pas la démo
+            log(f"  ⚠ Juges indisponibles ({str(e)[:150]}) : on continue sans contrôle")
+    else:
+        log("5/6 Juges IA : aucun juge configuré (GOOGLE_API_KEY, GROQ_API_KEY ou MISTRAL_API_KEY)")
+
+    # 6. GoodBarber
     content = [x for x in plan.sections if x.type.value != "home" and x.items]
-    if publish and not content:
+    if publish and not allowed:
+        log("6/6 GoodBarber : publication annulée sur l'avis des juges, l'app GoodBarber n'est pas modifiée")
+        cache.clear(rid, ["goodbarber_result"])
+    elif publish and not content:
         log("❌ Rien à publier : aucune rubrique n'a de contenu. L'app GoodBarber n'est pas modifiée.")
         cache.clear(rid, ["goodbarber_result"])
     elif not publish:
         cache.clear(rid, ["goodbarber_result"])  # test sans publier : pas d'ancien aperçu GoodBarber affiché
-        log("5/5 GoodBarber : test sans publier, l'app GoodBarber n'est pas modifiée")
+        log("6/6 GoodBarber : test sans publier, l'app GoodBarber n'est pas modifiée")
     else:
         adapter = get_adapter()
-        log(f"5/5 Création dans GoodBarber ({adapter.mode})")
+        log(f"6/6 Création dans GoodBarber ({adapter.mode})")
         result = adapter.publish(plan, log=log)
         cache.save(rid, "goodbarber_result", result)
     log("✔ Terminé")

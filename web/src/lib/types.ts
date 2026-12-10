@@ -108,25 +108,46 @@ export interface CriterionAggregate {
   disagreement: boolean;
 }
 
+export interface JudgeAggregate {
+  overall: number | null;
+  overall_100: number | null;
+  verdict: JudgeVerdict | null;
+  votes: Record<string, number>;
+  criteria: Record<string, CriterionAggregate>;
+  disagreements: string[];
+  suspect_facts: { fact: string; judges: string[] }[];
+  judges_ok: number;
+  judges_total: number;
+  blocking?: boolean;
+  blocking_reasons?: string[];
+}
+
+export interface JudgeCorrection {
+  action: string; // "retrait" | "retrait rubrique" | "mise en forme"
+  target: string;
+  title?: string;
+  field?: string;
+  before?: string;
+  after?: string;
+  judges: string[];
+  reason: string;
+}
+
 export interface JudgeReport {
   run_id: string;
   created_at: string;
+  mode?: "gate" | "manual";
   criteria: Record<string, string>;
-  aggregate: {
-    overall: number | null;
-    overall_100: number | null;
-    verdict: JudgeVerdict | null;
-    votes: Record<string, number>;
-    criteria: Record<string, CriterionAggregate>;
-    disagreements: string[];
-    suspect_facts: { fact: string; judges: string[] }[];
-    judges_ok: number;
-    judges_total: number;
-  };
+  before?: JudgeAggregate;
+  corrections?: JudgeCorrection[];
+  rejudged?: boolean;
+  publish?: boolean;
+  decision?: string;
+  aggregate: JudgeAggregate;
   judges: JudgeResult[];
 }
 
 export interface JudgePanelInfo {
-  auto: boolean;
+  gate: boolean;
   judges: { id: string; label: string; model: string; available: boolean; key: string }[];
 }

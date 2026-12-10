@@ -1,20 +1,26 @@
-"""LLM-as-a-judge : un panel de modèles gratuits note l'app générée (app_plan.json + sources).
+"""LLM-as-a-judge : un panel de modèles gratuits contrôle l'app AVANT sa publication.
 
-Chaque juge (Gemini, Llama sur Groq, Mistral, GPT-OSS sur Groq...) reçoit le même dossier :
-les sources collectées et le plan de l'app. Il rend des notes sur 10 par critère, avec une courte
-justification, une liste de faits suspects (absents des sources) et un verdict.
-Les notes sont ensuite agrégées (moyenne, médiane, écart) et les désaccords signalés.
-Un juge dont la clé manque est ignoré. Résultat : runs/<id>/judge.json.
+Étape du pipeline entre la construction du plan et GoodBarber :
+  1. chaque juge (Gemini, Llama et GPT-OSS sur Groq, Mistral...) reçoit le même dossier : sources
+     collectées + plan de l'app, chaque élément ayant un identifiant (S3.2 = rubrique 3, élément 2) ;
+  2. il vérifie que les données concernent bien l'entité cherchée (pas un homonyme) et sont bien mises
+     en forme, note l'app sur les critères du jury, et propose des corrections : éléments à retirer,
+     remplacements de texte (mise en forme), problème bloquant ;
+  3. les corrections soutenues par la majorité des juges sont appliquées au plan, puis le panel renote ;
+  4. si la majorité signale un problème bloquant, on demande à l'utilisateur avant de publier.
+Un juge dont la clé manque est ignoré. Rapport : runs/<id>/judge.json.
 
-  python judge.py <run_id> [--judges gemini,llama,mistral]
+  python judge.py <run_id> [--judges gemini,llama,mistral]   (évaluation seule, sans corriger)
 """
 from __future__ import annotations
 
+import math
+import re
 import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Callable, Literal
+from typing import Callable, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -22,21 +28,24 @@ from . import cache, config
 from .ai import llm
 
 Log = Callable[[str], None]
+Ask = Callable[[str, list[str]], Optional[str]]
 
 # ---------- Critères (ceux du jury du défi) ----------
 CRITERIA: dict[str, str] = {
+    "bonne_entite": "Bonne entité : les sources et les contenus parlent bien de l'entité demandée (même nom, même lieu, "
+                    "même activité), pas d'un homonyme ni d'un sujet voisin.",
     "fidelite": "Fidélité aux sources : aucun fait inventé (prix, horaires, adresses, dates, noms, chiffres) ; "
                 "tout fait précis doit se retrouver dans les sources.",
     "provenance": "Traçabilité : les contenus repris des sources ont une source_url, les textes rédigés par l'IA "
-                  "sont bien marqués generated=true (et inversement).",
+                  "sont bien marqués [IA] (et inversement).",
+    "mise_en_forme": "Mise en forme : titres propres (pas de menu, de « Lire la suite », de texte coupé, de majuscules "
+                     "criardes), textes lisibles, sans balises ni code, sans doublons.",
     "personnalisation": "Personnalisation : l'app est propre à CETTE entité (nom, lieu, activité, ton, couleurs), "
                         "pas un modèle générique interchangeable.",
     "pertinence_rubriques": "Pertinence des rubriques : les sections répondent aux besoins des publics cibles "
                             "du type d'activité, sans rubrique inutile ni manque évident.",
-    "qualite_contenus": "Qualité des contenus : textes clairs, corrects, sans remplissage ni doublon ; "
-                        "images pertinentes (pas de logos, badges ou visuels hors sujet).",
     "coherence_ux": "Cohérence et expérience : navigation logique, accueil engageant, identité visuelle "
-                    "lisible et cohérente avec l'entité.",
+                    "lisible et cohérente avec l'entité, images pertinentes.",
 }
 DISAGREEMENT = 3  # écart (max - min) à partir duquel on signale un désaccord entre juges
 
@@ -47,10 +56,28 @@ class CriterionScore(BaseModel):
     justification: str = Field(description="Une ou deux phrases, factuelles, citant un exemple précis")
 
 
+class Removal(BaseModel):
+    target: str = Field(description="Identifiant de l'élément (ex. S3.2) ou de la rubrique entière (ex. S5)")
+    reason: str = Field(description="Pourquoi : homonyme, hors sujet, doublon, vide, fait inventé...")
+
+
+class Fix(BaseModel):
+    target: str = Field(description="Identifiant de l'élément, ex. S3.2")
+    field: Literal["title", "summary", "body"]
+    find: str = Field(description="Texte exact à remplacer, copié tel quel depuis le dossier")
+    replace: str = Field(description="Nouveau texte : même information, mieux mise en forme. Aucun fait nouveau.")
+    reason: str = ""
+
+
 class Verdict(BaseModel):
     scores: list[CriterionScore]
+    remove: list[Removal] = Field(default_factory=list, description="Éléments ou rubriques à retirer avant publication")
+    fixes: list[Fix] = Field(default_factory=list, description="Corrections de mise en forme (8 au plus)")
     suspect_facts: list[str] = Field(default_factory=list,
                                      description="Faits du plan absents ou contredits par les sources (citer le texte)")
+    blocking: bool = Field(default=False, description="true seulement si l'app ne doit PAS être publiée "
+                           "(mauvaise entité, contenu majoritairement faux ou vide)")
+    blocking_reason: str = ""
     strengths: list[str] = Field(default_factory=list, description="3 points forts au plus")
     weaknesses: list[str] = Field(default_factory=list, description="3 points faibles au plus")
     verdict: Literal["pret", "a_retoucher", "a_refaire"] = Field(
@@ -84,12 +111,18 @@ def panel(only: list[str] | None = None) -> list[dict]:
     return out
 
 
+def available() -> bool:
+    return any(j["available"] for j in panel())
+
+
 # ---------- Le dossier soumis aux juges ----------
 SYSTEM = (
-    "Tu es membre d'un jury exigeant et impartial qui évalue des applications mobiles générées automatiquement "
-    "à partir de données trouvées en ligne. Tu compares le plan de l'app aux SOURCES fournies : tout fait précis "
-    "absent des sources est suspect. Tu notes chaque critère de 1 à 10 (5 = moyen, 8 = très bon, 10 = parfait, rare). "
-    "Tu justifies chaque note par un exemple concret tiré du plan. Tu réponds en français, en JSON uniquement."
+    "Tu es membre d'un jury exigeant et impartial qui contrôle, AVANT publication, une application mobile générée "
+    "automatiquement à partir de données trouvées en ligne. Tu compares le plan de l'app aux SOURCES fournies : "
+    "tout fait précis absent des sources est suspect, tout contenu sur un homonyme ou un autre lieu est à retirer. "
+    "Tu notes chaque critère de 1 à 10 (5 = moyen, 8 = très bon, 10 = parfait, rare) et tu justifies par un exemple. "
+    "Tes corrections de mise en forme ne changent jamais le sens et n'ajoutent aucun fait. "
+    "Tu réponds en français, en JSON uniquement."
 )
 
 
@@ -99,16 +132,23 @@ def _cut(s: str, n: int) -> str:
 
 
 def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) -> str:
-    """Résumé compact sources + plan, tenu sous `budget` caractères (offre gratuite de Groq : ~12k jetons/min)."""
+    """Résumé compact consigne + plan + sources, tenu sous `budget` caractères (offre gratuite de Groq)."""
     budget = budget or config.JUDGE_MAX_CHARS
     p = plan
-    lines = [f"# ENTITÉ\nNom saisi : {p['input'].get('name')} | ville : {p['input'].get('city') or '?'}",
-             f"Description du client : {_cut(p['input'].get('description') or '', 400) or '(aucune)'}"]
+    crit = "\n".join(f"- {k} : {v}" for k, v in CRITERIA.items())
+    consigne = (f"# CONSIGNE\nNote chacun de ces critères (clé exacte dans `criterion`) :\n{crit}\n"
+                "Puis, pour préparer la publication :\n"
+                "- remove : les éléments (S3.2) ou rubriques (S5) qui parlent d'un homonyme, d'un autre lieu, "
+                "sont hors sujet, vides ou en double. Jamais l'accueil (S1).\n"
+                "- fixes : 8 corrections de mise en forme au plus ; `find` doit être copié EXACTEMENT depuis le dossier.\n"
+                "- suspect_facts : faits précis du plan introuvables dans les sources.\n"
+                "- blocking : true seulement si l'app entière est fausse (mauvaise entité, contenu inutilisable).\n\n")
+    head = [f"# ENTITÉ CHERCHÉE\nNom saisi : {p['input'].get('name')} | ville : {p['input'].get('city') or '?'}",
+            f"Description du client : {_cut(p['input'].get('description') or '', 400) or '(aucune)'}"]
 
-    # plan de l'app (prioritaire : c'est l'objet évalué)
     prof, ident = p.get("profile", {}), p.get("identity", {})
     plan_lines = [
-        "\n# PLAN DE L'APP GÉNÉRÉE",
+        "\n# PLAN DE L'APP (à contrôler)",
         f"Nom de l'app : {p.get('app_name')} | accroche : {p.get('tagline')}",
         f"Catégorie : {prof.get('category')} | ton : {prof.get('tone')}",
         f"Résumé : {_cut(prof.get('summary', ''), 500)}",
@@ -116,35 +156,41 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
         "Faits clés : " + "; ".join(prof.get("key_facts", [])[:10]),
         f"Identité ({ident.get('found_or_proposed')}) : principale {ident.get('primary')}, accent {ident.get('accent')}, "
         f"fond {ident.get('background')}, polices {ident.get('font_heading')}/{ident.get('font_body')}, "
-        f"logo {'oui' if ident.get('logo_url') else 'non'}. {_cut(ident.get('rationale', ''), 200)}",
+        f"logo {'oui' if ident.get('logo_url') else 'non'}.",
     ]
     for i, s in enumerate(p.get("sections", []), 1):
-        plan_lines.append(f"\n## Rubrique {i} : {s.get('title')} [{s.get('type')}] ({len(s.get('items', []))} éléments)"
+        plan_lines.append(f"\n## S{i} : {s.get('title')} [{s.get('type')}] ({len(s.get('items', []))} éléments)"
                           + (f" | pourquoi : {_cut(s.get('why', ''), 150)}" if s.get("why") else ""))
-        for it in s.get("items", [])[:8]:
+        for k, it in enumerate(s.get("items", [])[:10], 1):
             tag = "IA" if it.get("generated") else "source"
             meta = " ".join(x for x in [
                 f"date={it['date']}" if it.get("date") else "", f"prix={it['price']}" if it.get("price") else "",
                 f"adresse={_cut(it['address'], 80)}" if it.get("address") else "",
-                "image=oui" if it.get("image_url") else "", f"src={it['source_url']}" if it.get("source_url") else ""] if x)
-            plan_lines.append(f"- [{tag}] {_cut(it.get('title', ''), 100)} {meta}\n  {_cut(it.get('body') or it.get('summary') or '', 350)}")
+                f"image={_cut(it['image_url'], 90)}" if it.get("image_url") else "",
+                f"src={it['source_url']}" if it.get("source_url") else ""] if x)
+            line = f"- S{i}.{k} [{tag}] titre: {_cut(it.get('title', ''), 120)} | {meta}"
+            if it.get("summary"):
+                line += f"\n  résumé: {_cut(it['summary'], 200)}"
+            if it.get("body"):
+                line += f"\n  texte: {_cut(it['body'], 400)}"
+            plan_lines.append(line)
     if p.get("warnings"):
         plan_lines.append("Avertissements du générateur : " + "; ".join(p["warnings"]))
     plan_txt = "\n".join(plan_lines)
     if len(plan_txt) > budget * 0.6:
         plan_txt = plan_txt[: int(budget * 0.6)] + "\n…(plan tronqué)"
 
-    # sources, dans la place restante
+    # sources en dernier : si un service gratuit refuse une requête trop grosse, c'est la fin qu'on coupe
     src_lines = ["\n# SOURCES COLLECTÉES (seule vérité de référence)"]
     if evidence:
         if evidence.get("contact"):
             src_lines.append("Contact trouvé : " + "; ".join(f"{k}={v}" for k, v in evidence["contact"].items()))
         if evidence.get("socials"):
             src_lines.append("Réseaux trouvés : " + ", ".join(evidence["socials"].values()))
-        room = budget - len("\n".join(lines)) - len(plan_txt) - 1500  # 1500 : la consigne
-        srcs = [s for s in evidence.get("sources", []) if s.get("text") or s.get("title")]
-        per = max(300, room // max(1, len(srcs[:15])))
-        for s in srcs[:15]:
+        room = budget - len(consigne) - len("\n".join(head)) - len(plan_txt) - 200
+        srcs = [s for s in evidence.get("sources", []) if s.get("text") or s.get("title")][:15]
+        per = max(300, room // max(1, len(srcs)))
+        for s in srcs:
             chunk = f"- [{s.get('kind')}] {s.get('url') or ''} | {_cut(s.get('title', ''), 100)}\n  {_cut(s.get('text', ''), per)}"
             if room - len(chunk) < 0:
                 break
@@ -152,12 +198,7 @@ def build_dossier(plan: dict, evidence: dict | None, budget: int | None = None) 
             src_lines.append(chunk)
     else:
         src_lines.append("(sources indisponibles : juger la fidélité avec prudence)")
-
-    crit = "\n".join(f"- {k} : {v}" for k, v in CRITERIA.items())
-    consigne = (f"# CONSIGNE\nNote chacun de ces critères (clé exacte dans `criterion`) :\n{crit}\n"
-                "Liste dans suspect_facts les faits précis du plan introuvables dans les sources. Puis donne ton verdict.\n\n")
-    # sources en dernier : si un service gratuit refuse une requête trop grosse, c'est la fin qu'on coupe
-    return consigne + "\n".join(lines) + "\n" + plan_txt + "\n" + "\n".join(src_lines)
+    return consigne + "\n".join(head) + "\n" + plan_txt + "\n" + "\n".join(src_lines)
 
 
 # ---------- Appel d'un juge ----------
@@ -166,10 +207,15 @@ def _ask(judge: dict, dossier: str) -> Verdict:
     if prov == "gemini":
         # Google conseille de laisser la température à 1 pour Gemini 3 (sinon risque de boucles)
         fb = [m.strip() for m in config.GEMINI_FALLBACK_MODEL.split(",") if m.strip()]
-        return llm._structured_gemini(Verdict, SYSTEM, dossier, 6000, models=list(dict.fromkeys([mdl] + fb)),
+        return llm._structured_gemini(Verdict, SYSTEM, dossier, 8000, models=list(dict.fromkeys([mdl] + fb)),
                                       temperature=1.0 if "gemini-3" in mdl else 0.1)
-    return llm._structured_openai(Verdict, SYSTEM, dossier, 2500, name=judge["id"],
+    return llm._structured_openai(Verdict, SYSTEM, dossier, 3500, name=judge["id"],
                                   endpoint=(KEYS[prov](), BASES[prov](), mdl), temperature=0.1)
+
+
+def _norm_target(t: str) -> str:
+    m = re.search(r"S\s*(\d+)(?:\s*[.\-]\s*(\d+))?", t or "", re.I)
+    return (f"S{m.group(1)}" + (f".{m.group(2)}" if m.group(2) else "")) if m else ""
 
 
 def _one(judge: dict, dossier: str) -> dict:
@@ -183,14 +229,21 @@ def _one(judge: dict, dossier: str) -> dict:
             if k and k not in scores:
                 scores[k] = {"score": max(1, min(10, int(s.score))), "justification": s.justification}
         return {**judge, "ok": True, "seconds": round(time.time() - t0, 1), "scores": scores,
-                "suspect_facts": v.suspect_facts[:10], "strengths": v.strengths[:3],
-                "weaknesses": v.weaknesses[:3], "verdict": v.verdict, "summary": v.summary}
+                "remove": [{"target": _norm_target(r.target), "reason": r.reason} for r in v.remove if _norm_target(r.target)],
+                "fixes": [{**f.model_dump(), "target": _norm_target(f.target)} for f in v.fixes[:8] if _norm_target(f.target)],
+                "suspect_facts": v.suspect_facts[:10], "blocking": v.blocking, "blocking_reason": v.blocking_reason,
+                "strengths": v.strengths[:3], "weaknesses": v.weaknesses[:3], "verdict": v.verdict, "summary": v.summary}
     except Exception as e:  # noqa: BLE001 - un juge en panne n'arrête pas le panel
         llm.log_error(f"juge {judge['id']}", repr(e))
         return {**judge, "ok": False, "seconds": round(time.time() - t0, 1), "error": str(e)[:300]}
 
 
 # ---------- Agrégation ----------
+def majority(n: int) -> int:
+    """Nombre de juges qu'il faut pour appliquer une décision : plus de la moitié (1 sur 1, 2 sur 2 ou 3, 3 sur 4)."""
+    return max(1, math.floor(n / 2) + 1)
+
+
 def aggregate(results: list[dict]) -> dict:
     ok = [r for r in results if r.get("ok")]
     criteria = {}
@@ -218,27 +271,98 @@ def aggregate(results: list[dict]) -> dict:
             facts.setdefault(key, {"fact": f, "judges": set()})["judges"].add(r["id"])
     suspects = sorted(({"fact": v["fact"], "judges": sorted(v["judges"])} for v in facts.values()),
                       key=lambda x: -len(x["judges"]))
+    blockers = [r for r in ok if r.get("blocking")]
     return {"overall": overall, "overall_100": round(overall * 10) if overall is not None else None,
             "verdict": verdict, "votes": votes, "criteria": criteria,
             "disagreements": [c for c, x in criteria.items() if x["disagreement"]],
-            "suspect_facts": suspects[:15], "judges_ok": len(ok), "judges_total": len(results)}
+            "suspect_facts": suspects[:15], "judges_ok": len(ok), "judges_total": len(results),
+            "blocking": bool(ok) and len(blockers) >= majority(len(ok)),
+            "blocking_reasons": [f"{r['label']} : {r.get('blocking_reason') or r.get('summary', '')}" for r in blockers]}
 
 
-# ---------- Point d'entrée ----------
-def judge_run(rid: str, only: list[str] | None = None, log: Log = print) -> dict:
-    plan = cache.load(rid, "app_plan")
-    if plan is None:
-        raise FileNotFoundError(f"runs/{rid}/app_plan.json introuvable")
-    llm.ERROR_LOG.set(cache.run_dir(rid) / "llm_errors.log")
+# ---------- Corrections ----------
+def _digits(s: str) -> set[str]:
+    return set(re.findall(r"\d+", s or ""))
+
+
+def apply_corrections(plan: dict, results: list[dict], log: Log = print) -> list[dict]:
+    """Applique au plan (dict modifié sur place) les retraits voulus par la majorité et les corrections de
+    mise en forme sûres. Renvoie la liste des changements appliqués (pour le rapport)."""
+    ok = [r for r in results if r.get("ok")]
+    need = majority(len(ok))
+    sections = plan.get("sections", [])
+    applied: list[dict] = []
+
+    # 1. retraits : il faut la majorité des juges sur la même cible
+    votes: dict[str, dict] = {}
+    for r in ok:
+        for rm in r.get("remove", []):
+            v = votes.setdefault(rm["target"], {"judges": set(), "reasons": []})
+            if r["id"] not in v["judges"]:
+                v["judges"].add(r["id"])
+                v["reasons"].append(rm["reason"])
+    drop_sections, drop_items = set(), set()
+    for t, v in votes.items():
+        if len(v["judges"]) < need:
+            continue
+        m = re.match(r"S(\d+)(?:\.(\d+))?$", t)
+        si = int(m.group(1)) - 1
+        if not (0 <= si < len(sections)) or sections[si].get("type") == "home":
+            continue  # jamais l'accueil
+        if m.group(2):
+            ii = int(m.group(2)) - 1
+            if 0 <= ii < len(sections[si].get("items", [])):
+                drop_items.add((si, ii))
+                applied.append({"action": "retrait", "target": t, "title": sections[si]["items"][ii].get("title", ""),
+                                "judges": sorted(v["judges"]), "reason": v["reasons"][0]})
+        else:
+            drop_sections.add(si)
+            applied.append({"action": "retrait rubrique", "target": t, "title": sections[si].get("title", ""),
+                            "judges": sorted(v["judges"]), "reason": v["reasons"][0]})
+
+    # 2. mise en forme : remplacement exact, refusé s'il ajoute un chiffre (= un fait) absent du texte d'origine.
+    # Une seule correction par champ, celle du premier juge du panel qui en propose une valable.
+    done: set[tuple] = set()
+    for r in ok:
+        for f in r.get("fixes", []):
+            m = re.match(r"S(\d+)\.(\d+)$", f["target"])
+            if not m:
+                continue
+            si, ii = int(m.group(1)) - 1, int(m.group(2)) - 1
+            if not (0 <= si < len(sections)) or not (0 <= ii < len(sections[si].get("items", []))):
+                continue
+            key = (si, ii, f["field"])
+            item = sections[si]["items"][ii]
+            old, find, new = item.get(f["field"]) or "", f["find"], (f["replace"] or "").strip()
+            if key in done or (si, ii) in drop_items or si in drop_sections or not find or find not in old:
+                continue
+            if not new and f["field"] == "title":
+                continue
+            if _digits(new) - _digits(find):
+                continue  # un chiffre nouveau = un fait inventé : refusé
+            item[f["field"]] = old.replace(find, new, 1)
+            done.add(key)
+            applied.append({"action": "mise en forme", "target": f["target"], "field": f["field"],
+                            "before": _cut(find, 160), "after": _cut(new, 160), "judges": [r["id"]],
+                            "reason": f.get("reason", "")})
+
+    for si, s in enumerate(sections):
+        s["items"] = [it for ii, it in enumerate(s.get("items", [])) if (si, ii) not in drop_items]
+    plan["sections"] = [s for si, s in enumerate(sections) if si not in drop_sections]
+    for a in applied:
+        log(f"  ✎ {a['action']} {a['target']} « {_cut(a.get('title') or a.get('before', ''), 60)} »"
+            + (f" → « {_cut(a['after'], 60)} »" if a.get("after") else f" ({_cut(a['reason'], 80)})"))
+    return applied
+
+
+# ---------- Panel ----------
+def evaluate(plan: dict, evidence: dict | None, only: list[str] | None = None, log: Log = print) -> tuple[list[dict], dict]:
+    """Fait passer le plan devant tous les juges disponibles (en parallèle). Renvoie (résultats, agrégat)."""
     judges = panel(only)
     ready = [j for j in judges if j["available"]]
-    for j in judges:
-        if not j["available"]:
-            log(f"  ⏭ {j['label']} ignoré : {j['key']} manquante")
     if not ready:
         raise RuntimeError("Aucun juge disponible : ajoutez GOOGLE_API_KEY, GROQ_API_KEY ou MISTRAL_API_KEY dans .env")
-    dossier = build_dossier(plan, cache.load(rid, "evidence"))
-    log(f"⚖ {len(ready)} juge(s) évaluent l'app ({len(dossier)} caractères de dossier)…")
+    dossier = build_dossier(plan, evidence)
 
     def go(j: dict) -> dict:
         r = _one(j, dossier)
@@ -246,14 +370,81 @@ def judge_run(rid: str, only: list[str] | None = None, log: Log = print) -> dict
             + (f" : {r['verdict']}" if r["ok"] else f" : {r['error'][:120]}"))
         return r
 
-    with ThreadPoolExecutor(max_workers=len(ready)) as ex:  # juges en parallèle
+    with ThreadPoolExecutor(max_workers=len(ready)) as ex:
         results = list(ex.map(go, ready))
     skipped = [{**j, "ok": False, "skipped": True, "error": f"{j['key']} manquante"} for j in judges if not j["available"]]
-    out = {"run_id": rid, "created_at": datetime.now(timezone.utc).isoformat(),
-           "criteria": CRITERIA, "aggregate": aggregate(results), "judges": results + skipped}
+    return results + skipped, aggregate(results)
+
+
+def _summary_line(ag: dict) -> str:
+    return (f"{ag['overall']}/10, verdict {ag['verdict']}"
+            + (f", désaccords sur {', '.join(ag['disagreements'])}" if ag["disagreements"] else ""))
+
+
+def gate(rid: str, plan: dict, evidence: dict | None, log: Log = print, ask: Optional[Ask] = None) -> tuple[dict, bool]:
+    """Contrôle avant publication : juge, corrige le plan, renote, et dit si l'on peut publier.
+    Renvoie (plan corrigé, publication autorisée)."""
+    judges = panel()
+    for j in judges:
+        if not j["available"]:
+            log(f"  ⏭ {j['label']} ignoré : {j['key']} manquante")
+    log(f"  ⚖ {sum(j['available'] for j in judges)} juge(s) relisent les données et l'app…")
+    results, ag = evaluate(plan, evidence, log=log)
+    report = {"run_id": rid, "created_at": datetime.now(timezone.utc).isoformat(), "mode": "gate",
+              "criteria": CRITERIA, "before": ag, "judges_before": results, "corrections": [],
+              "aggregate": ag, "judges": results, "rejudged": False, "publish": True, "decision": ""}
+    if not ag["judges_ok"]:
+        log("  ⚠ Aucun juge n'a répondu : publication sans contrôle")
+        report["decision"] = "aucun juge n'a répondu"
+        cache.save(rid, "judge", report)
+        return plan, True
+    log(f"  ⚖ Note avant corrections : {_summary_line(ag)}")
+
+    applied = apply_corrections(plan, results, log=log)
+    report["corrections"] = applied
+    if applied:
+        log(f"  ✎ {len(applied)} correction(s) appliquée(s) au plan")
+        if config.JUDGE_REJUDGE:
+            log("  ⚖ Nouvelle lecture après corrections…")
+            results2, ag2 = evaluate(plan, evidence, log=log)
+            if ag2["judges_ok"]:
+                report.update(aggregate=ag2, judges=results2, rejudged=True)
+                log(f"  ⚖ Note après corrections : {_summary_line(ag2)}")
+    else:
+        log("  ✓ Aucune correction nécessaire")
+
+    final = report["aggregate"]
+    publish = True
+    if final["blocking"]:
+        reasons = " ; ".join(final["blocking_reasons"])[:400]
+        log(f"  ⛔ Problème bloquant selon les juges : {reasons}")
+        ans = ask(f"Les juges IA déconseillent de publier : {reasons}. Que faire ?",
+                  ["Publier quand même", "Ne pas publier"]) if ask else None
+        publish = bool(ans) and ans.strip().lower().startswith("publier")
+        report["decision"] = "publié malgré l'avis des juges" if publish else "publication annulée (avis des juges)"
+    else:
+        report["decision"] = "publication autorisée"
+    report["publish"] = publish
+    cache.save(rid, "judge", report)
+    return plan, publish
+
+
+def judge_run(rid: str, only: list[str] | None = None, log: Log = print) -> dict:
+    """Évaluation seule d'un run déjà fait (CLI, bouton « Relancer l'évaluation ») : ne corrige rien."""
+    plan = cache.load(rid, "app_plan")
+    if plan is None:
+        raise FileNotFoundError(f"runs/{rid}/app_plan.json introuvable")
+    llm.ERROR_LOG.set(cache.run_dir(rid) / "llm_errors.log")
+    for j in panel(only):
+        if not j["available"]:
+            log(f"  ⏭ {j['label']} ignoré : {j['key']} manquante")
+    log("⚖ Les juges évaluent l'app…")
+    results, ag = evaluate(plan, cache.load(rid, "evidence"), only, log=log)
+    prev = cache.load(rid, "judge") or {}
+    out = {**prev, "run_id": rid, "created_at": datetime.now(timezone.utc).isoformat(), "criteria": CRITERIA,
+           "aggregate": ag, "judges": results, "mode": prev.get("mode", "manual")}
+    out.setdefault("corrections", [])
     cache.save(rid, "judge", out)
-    a = out["aggregate"]
-    if a["overall"] is not None:
-        log(f"⚖ Note du panel : {a['overall']}/10, verdict {a['verdict']}"
-            + (f", désaccords sur {', '.join(a['disagreements'])}" if a["disagreements"] else ""))
+    if ag["overall"] is not None:
+        log(f"⚖ Note du panel : {_summary_line(ag)}")
     return out

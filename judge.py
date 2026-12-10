@@ -1,4 +1,6 @@
-"""Fait noter un run par le panel de juges IA gratuits (LLM-as-a-judge).
+"""Fait noter un run par le panel de juges IA gratuits (LLM-as-a-judge), sans corriger le plan.
+
+Le contrôle avec corrections a lieu dans le pipeline, avant chaque publication (étape 5).
 
   python judge.py <run_id>                        tous les juges disponibles
   python judge.py <run_id> --judges llama,mistral  seulement certains juges

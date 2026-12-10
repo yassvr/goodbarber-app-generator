@@ -70,16 +70,23 @@ Le contrat entre tout le monde : `gbgen/models.py`. On le modifie ensemble.
 - `GET /runs/{id}/events` : logs en direct (SSE), puis `event: done`
 - `GET /runs/{id}` : app_plan.json · `GET /runs/{id}/preview` : maquette téléphone
 - `GET /feeds/{id}/{section}.xml` : flux RSS à brancher dans une section RSS GoodBarber
-- `GET /judges` : panel de juges IA · `POST /runs/{id}/judge` : évaluation · `GET /runs/{id}/judge` : judge.json
+- `GET /judges` : panel de juges IA · `POST /runs/{id}/judge` : nouvelle évaluation · `GET /runs/{id}/judge` : judge.json
 
-## Juges IA (LLM-as-a-judge)
+## Juges IA (LLM-as-a-judge), avant publication
 
-Après chaque run, un panel de modèles **gratuits** de familles différentes note l'app générée
-(sources + plan) sur 6 critères du jury, de 1 à 10 : fidélité aux sources, traçabilité source / IA,
-personnalisation, pertinence des rubriques, qualité des contenus, cohérence et UX.
-Les notes sont moyennées, le verdict est voté à la majorité, les écarts de 3 points ou plus sont
-signalés comme désaccords et les faits absents des sources sont listés. Résultat : `runs/<id>/judge.json`,
-onglet « Juges IA » de l'interface.
+Étape 5 du pipeline, juste avant GoodBarber. Un panel de modèles **gratuits** de familles différentes
+relit les sources collectées et tout le plan de l'app, chaque élément ayant un identifiant (S3.2) :
+
+1. **Contrôle** : bonne entité (pas d'homonyme), fidélité aux sources, traçabilité source / IA,
+   mise en forme, personnalisation, pertinence des rubriques, cohérence et UX, notés de 1 à 10.
+2. **Corrections** : les retraits (contenu hors sujet, homonyme, doublon) voulus par la majorité des juges
+   et les corrections de mise en forme (remplacement exact, refusé s'il ajoute un chiffre) sont appliqués au plan.
+3. **Nouvelle note** après corrections (note avant / après), désaccords (écart ≥ 3) et faits suspects signalés.
+4. **Feu vert** : si la majorité juge l'app bloquante (mauvaise entité...), l'agent pose la question
+   « Publier quand même / Ne pas publier » au lieu de publier.
+
+Rapport : `runs/<id>/judge.json` (plan avant corrections : `app_plan_brut.json`), onglet « Juges IA » de l'interface.
+`JUDGE_GATE=0` pour publier sans les juges, `JUDGE_REJUDGE=0` pour sauter la seconde lecture.
 
 | Juge | Clé (gratuite) | Modèle par défaut |
 |---|---|---|
@@ -93,7 +100,7 @@ Un juge sans clé est ignoré. En ligne de commande :
 ```powershell
 python judge.py --list
 python judge.py --last
-python judge.py <run_id> --judges llama,mistral
+python judge.py <run_id> --judges llama,mistral   (évaluation seule, sans corriger)
 ```
 
 ## GoodBarber via MCP

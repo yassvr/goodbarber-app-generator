@@ -40,7 +40,10 @@ JUDGE_LLAMA_MODEL = os.getenv("JUDGE_LLAMA_MODEL", "llama-3.3-70b-versatile")
 JUDGE_MISTRAL_MODEL = os.getenv("JUDGE_MISTRAL_MODEL", "mistral-small-latest")
 JUDGE_GPTOSS_MODEL = os.getenv("JUDGE_GPTOSS_MODEL", "openai/gpt-oss-120b")
 JUDGE_MAX_CHARS = int(os.getenv("JUDGE_MAX_CHARS", "24000"))  # taille du dossier envoyé à chaque juge
-JUDGE_AUTO = os.getenv("JUDGE_AUTO", "1") == "1"  # 1 => l'interface lance les juges à la fin de chaque run
+# 1 => les juges contrôlent et corrigent l'app avant chaque publication (étape 5 du pipeline)
+JUDGE_GATE = os.getenv("JUDGE_GATE", "1") == "1"
+# 1 => après corrections, les juges renotent l'app (note avant / après)
+JUDGE_REJUDGE = os.getenv("JUDGE_REJUDGE", "1") == "1"
 
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "")

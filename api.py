@@ -8,8 +8,8 @@ GET  /runs/{id}                 -> app_plan.json
 GET  /runs/{id}/preview         -> maquette téléphone en HTML
 GET  /feeds/{id}/{section}.xml  -> flux RSS pour une section RSS GoodBarber
 GET  /judges                    -> panel de juges IA (disponibles / clé manquante)
-POST /runs/{id}/judge           -> fait noter l'app par les juges IA (LLM-as-a-judge), renvoie judge.json
-GET  /runs/{id}/judge           -> dernière évaluation des juges (judge.json)
+POST /runs/{id}/judge           -> nouvelle évaluation par les juges IA (sans corriger), renvoie judge.json
+GET  /runs/{id}/judge           -> rapport des juges (contrôle avant publication + corrections)
 """
 from __future__ import annotations
 
@@ -174,7 +174,7 @@ JUDGING: dict[str, threading.Lock] = {}
 def judges():
     from gbgen import config
     from gbgen.judge import CRITERIA, panel
-    return {"auto": config.JUDGE_AUTO, "judges": panel(), "criteria": CRITERIA}
+    return {"gate": config.JUDGE_GATE, "judges": panel(), "criteria": CRITERIA}
 
 
 @app.get("/runs/{rid}/judge")
