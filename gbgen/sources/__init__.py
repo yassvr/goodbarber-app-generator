@@ -1,7 +1,10 @@
 """Étape 1 : collecter des informations sur l'entreprise à partir de tout ce qu'on trouve."""
 from __future__ import annotations
 
-from ..models import BusinessInput, Evidence, Source, SourceKind
+import re
+
+from ..content_filter import sensitive_reason
+from ..models import Asset, BusinessInput, Evidence, Source, SourceKind
 from . import opendata, search, website
 
 
@@ -35,10 +38,23 @@ def gather(inp: BusinessInput, log=lambda *_: None) -> Evidence:
 
     ev.sources.extend(found)
     for s in found:
-        if s.kind == SourceKind.social and s.url:
+        if s.kind == SourceKind.social and s.url and search.social_profile(s.url, inp.name):
             for host, net in website.SOCIAL_HOSTS.items():
                 if host in s.url:
                     ev.socials.setdefault(net, s.url)
+
+    # 3b. photos de presse : l'image de partage (og:image) des articles qui parlent de l'entité
+    press = [s for s in found if s.kind in (SourceKind.article, SourceKind.search) and s.url
+             and any(t in s.title.lower() for t in search._tokens(inp.name))
+             and not sensitive_reason(s.title, s.text, s.url)][:5]
+    for s in press:
+        html = website.fetch_html(s.url)
+        if not html:
+            continue
+        m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', html) or \
+            re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', html)
+        if m and m.group(1).startswith("http"):
+            ev.images.append(Asset(url=m.group(1), alt=s.title[:120], source_url=s.url))
 
     # 4. données ouvertes
     log("Données ouvertes (SIRENE)...")
