@@ -114,3 +114,31 @@ def test_groq_model_resolution(env, monkeypatch):
     assert p["gptoss"] == "openai/gpt-oss-20b"
     assert "console.mistral.ai" in judge.short_error(RuntimeError('mistral HTTP 402 : {"code":"billing_no_api_budget"}'),
                                                      {"provider": "mistral", "model": "m"})
+
+
+def test_llama_404_falls_back(env, monkeypatch):
+    from gbgen.ai import llm
+    tried = []
+
+    def fake(model, system, prompt, max_tokens, name="openai", endpoint=None, temperature=None):
+        tried.append(endpoint[2])
+        if len(tried) == 1:
+            raise RuntimeError("llama HTTP 404 : model_not_found")
+        return _verdict(7)
+    monkeypatch.setattr(llm, "_structured_openai", fake)
+    j = next(x for x in judge.panel() if x["id"] == "llama")
+    r = judge._one(j, "dossier")
+    assert r["ok"] and len(tried) == 2 and r["model"] == tried[1] != tried[0]
+
+
+def test_wrong_price_fixed_from_sources(env):
+    plan = _plan()
+    plan["sections"][1]["items"][0]["price"] = "39,90 €/semaine"
+    ev = {"sources": [{"kind": "website", "title": "Tarifs", "text": "Premium 49,90 € par semaine"}]}
+    good = Fix(target="S2.1", field="price", find="39,90 €/semaine", replace="49,90 €/semaine")
+    bad = Fix(target="S2.2", field="title", find="U Fornu (Bastia)", replace="U Fornu 75 €")
+    res = [{"id": "gptoss", "ok": True, "fixes": [good.model_dump(), bad.model_dump()], "remove": []}]
+    applied = judge.apply_corrections(plan, res, log=lambda *_: None, evidence=ev)
+    assert plan["sections"][1]["items"][0]["price"] == "49,90 €/semaine"
+    assert plan["sections"][1]["items"][1]["title"].startswith("U Fornu (Bastia)")  # 75 absent des sources : refusé
+    assert [a["action"] for a in applied] == ["fait corrigé"]

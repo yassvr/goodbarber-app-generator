@@ -36,7 +36,7 @@ MISTRAL_BASE_URL = os.getenv("MISTRAL_BASE_URL", "https://api.mistral.ai/v1").rs
 # LLM-as-a-judge : panel de juges gratuits (ceux dont la clé manque sont ignorés)
 JUDGES = os.getenv("JUDGES", "gemini,llama,mistral,gptoss")
 JUDGE_GEMINI_MODEL = os.getenv("JUDGE_GEMINI_MODEL", GEMINI_MODEL)
-JUDGE_LLAMA_MODEL = os.getenv("JUDGE_LLAMA_MODEL", "llama-3.3-70b-versatile")
+JUDGE_LLAMA_MODEL = os.getenv("JUDGE_LLAMA_MODEL", "meta-llama/llama-4-maverick-17b-128e-instruct")
 JUDGE_MISTRAL_MODEL = os.getenv("JUDGE_MISTRAL_MODEL", "mistral-small-latest")
 JUDGE_GPTOSS_MODEL = os.getenv("JUDGE_GPTOSS_MODEL", "openai/gpt-oss-120b")
 JUDGE_TIMEOUT = int(os.getenv("JUDGE_TIMEOUT", "60"))  # secondes max par juge (ils tournent en parallèle)

@@ -697,9 +697,11 @@ class McpPublisher:
     async def remove_photo(self, cid: int, sid: int | None) -> bool:
         """Suppression d'une photo : la forme d'appel acceptée par le serveur est retenue pour les suivantes ;
         sinon on la passe en brouillon. La première erreur est notée pour le débogage."""
-        shapes = [{"content_id": cid}, {"content_ids": [cid]}, {"photo_id": cid}]
+        # le serveur exige target="item" pour supprimer une photo ; les autres formes restent en secours
+        shapes = [{"target": "item", "content_id": cid}, {"target": "item", "content_ids": [cid]},
+                  {"content_id": cid}, {"content_ids": [cid]}, {"photo_id": cid}]
         if sid:
-            shapes.insert(1, {"content_id": cid, "section_id": sid})
+            shapes.insert(1, {"target": "item", "content_id": cid, "section_id": sid})
         tries = [("content_remove", sh) for sh in shapes] + [("content_change", {"content_id": cid, "status": "draft"})]
         tries.sort(key=lambda t: (t[0], tuple(t[1])) != self._photo_shape)  # forme déjà acceptée en premier
         first_err = None
