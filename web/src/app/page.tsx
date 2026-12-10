@@ -567,7 +567,7 @@ function JudgesView({ report, judging, error, panel, onRun }: {
             return (
               <span key={j.id} title={r.error ?? j.model}
                 className={`rounded-full px-3 py-1 ${state === "ok" || state === "ready" ? "bg-brand/10 text-fg" : state === "err" ? "bg-red-50 text-red-700" : "bg-slate-100 text-slate-400 line-through"}`}>
-                {state === "ok" ? "✓ " : state === "err" ? "✕ " : ""}{j.label}{state === "skip" ? ` (${j.key} manquante)` : ""}
+                {state === "ok" ? "✓ " : state === "err" ? "✕ " : ""}{j.label}{state === "skip" ? ` (${j.key} manquante)` : state === "err" ? ` : ${r.error}` : ""}
               </span>
             );
           })}

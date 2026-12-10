@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import statistics
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Callable, Literal, Optional
 
@@ -99,6 +100,45 @@ BASES = {"groq": lambda: config.GROQ_BASE_URL, "mistral": lambda: config.MISTRAL
 KEY_NAMES = {"gemini": "GOOGLE_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY"}
 
 
+_GROQ_IDS: list[str] | None = None
+_GROQ_LOCK = threading.Lock()
+
+
+def _groq_models() -> list[str]:
+    """Modèles actuellement servis par Groq (GET /models), mis en cache ; [] si la liste est inaccessible."""
+    global _GROQ_IDS
+    with _GROQ_LOCK:
+        if _GROQ_IDS is None:
+            try:
+                import httpx
+                r = httpx.get(f"{config.GROQ_BASE_URL}/models", timeout=10,
+                              headers={"Authorization": f"Bearer {config.GROQ_API_KEY}"})
+                r.raise_for_status()
+                _GROQ_IDS = [m["id"] for m in r.json().get("data", []) if m.get("active", True)]
+            except Exception as e:  # noqa: BLE001
+                llm.log_error("groq liste des modèles", repr(e))
+                _GROQ_IDS = []
+        return _GROQ_IDS
+
+
+def _resolve_model(jid: str, prov: str, mdl: str) -> str:
+    """Groq retire régulièrement des modèles : si celui configuré n'est plus servi, on prend le plus proche."""
+    if prov != "groq" or not config.GROQ_API_KEY:
+        return mdl
+    ids = _groq_models()
+    if not ids or mdl in ids:
+        return mdl
+    if jid == "llama":
+        cands = [i for i in ids if "llama" in i.lower() and not re.search(r"guard|whisper|tts|8b", i, re.I)]
+        cands = cands or [i for i in ids if "llama" in i.lower() and not re.search(r"guard|whisper|tts", i, re.I)]
+        prefer = ("maverick", "70b", "scout")
+    else:
+        cands = [i for i in ids if "gpt-oss" in i and "safeguard" not in i]
+        prefer = ("120b",)
+    cands.sort(key=lambda i: next((k for k, p in enumerate(prefer) if p in i.lower()), len(prefer)))
+    return cands[0] if cands else mdl
+
+
 def panel(only: list[str] | None = None) -> list[dict]:
     """Juges configurés, avec leur disponibilité (clé présente ou non)."""
     wanted = only or [j.strip() for j in config.JUDGES.split(",") if j.strip()]
@@ -106,8 +146,11 @@ def panel(only: list[str] | None = None) -> list[dict]:
     for jid, label, prov, mdl in PANEL_DEFAULT:
         if jid not in wanted:
             continue
-        out.append({"id": jid, "label": label, "provider": prov, "model": mdl(),
-                    "available": bool(KEYS[prov]()), "key": KEY_NAMES[prov]})
+        ok = bool(KEYS[prov]())
+        model = _resolve_model(jid, prov, mdl()) if ok else mdl()
+        if jid == "llama" and model != mdl():
+            label = f"{model.split('/')[-1]} (Groq)"
+        out.append({"id": jid, "label": label, "provider": prov, "model": model, "available": ok, "key": KEY_NAMES[prov]})
     return out
 
 
@@ -218,6 +261,27 @@ def _norm_target(t: str) -> str:
     return (f"S{m.group(1)}" + (f".{m.group(2)}" if m.group(2) else "")) if m else ""
 
 
+def short_error(e: Exception | str, judge: dict | None = None) -> str:
+    """Message court et lisible pour l'interface (le détail complet est dans llm_errors.log)."""
+    t = str(e)
+    m = re.search(r"HTTP (\d{3})", t)
+    code = int(m.group(1)) if m else None
+    if code == 402 or "subscription" in t.lower() or "no_api_budget" in t:
+        return "compte sans offre gratuite active (choisir l'offre Experiment sur console.mistral.ai)" \
+            if judge and judge.get("provider") == "mistral" else "abonnement requis"
+    if code == 404 or "model_not_found" in t or "does not exist" in t:
+        return f"modèle {judge['model'] if judge else ''} introuvable chez le fournisseur".replace("  ", " ")
+    if code in (401, 403):
+        return "clé refusée (vérifier la clé dans .env)"
+    if code == 429 or re.search(r"quota|rate.?limit", t, re.I):
+        return "quota gratuit atteint, réessayer dans une minute"
+    if code in (500, 502, 503, 504) or "indisponible" in t:
+        return "service surchargé ou indisponible"
+    if "réponse vide" in t or "invalide" in t:
+        return "réponse vide ou JSON invalide"
+    return t[:120]
+
+
 def _one(judge: dict, dossier: str) -> dict:
     t0 = time.time()
     try:
@@ -235,7 +299,8 @@ def _one(judge: dict, dossier: str) -> dict:
                 "strengths": v.strengths[:3], "weaknesses": v.weaknesses[:3], "verdict": v.verdict, "summary": v.summary}
     except Exception as e:  # noqa: BLE001 - un juge en panne n'arrête pas le panel
         llm.log_error(f"juge {judge['id']}", repr(e))
-        return {**judge, "ok": False, "seconds": round(time.time() - t0, 1), "error": str(e)[:300]}
+        return {**judge, "ok": False, "seconds": round(time.time() - t0, 1), "error": short_error(e, judge),
+                "error_detail": str(e)[:300]}
 
 
 # ---------- Agrégation ----------
@@ -367,11 +432,23 @@ def evaluate(plan: dict, evidence: dict | None, only: list[str] | None = None, l
     def go(j: dict) -> dict:
         r = _one(j, dossier)
         log(f"  {'✓' if r['ok'] else '✕'} {j['label']} ({r['seconds']} s)"
-            + (f" : {r['verdict']}" if r["ok"] else f" : {r['error'][:120]}"))
+            + (f" : {r['verdict']}" if r["ok"] else f" : {r['error']}"))
         return r
 
-    with ThreadPoolExecutor(max_workers=len(ready)) as ex:
-        results = list(ex.map(go, ready))
+    # juges en parallèle, chacun limité à JUDGE_TIMEOUT secondes : un juge qui traîne (503 en boucle...)
+    # est compté en échec et on n'attend pas son thread
+    ex = ThreadPoolExecutor(max_workers=len(ready))
+    futs = {ex.submit(go, j): j for j in ready}
+    done, _ = wait(futs, timeout=config.JUDGE_TIMEOUT)
+    ex.shutdown(wait=False, cancel_futures=True)
+    results = []
+    for f, j in futs.items():
+        if f in done:
+            results.append(f.result())
+        else:
+            log(f"  ✕ {j['label']} : pas de réponse en {config.JUDGE_TIMEOUT} s, ignoré")
+            results.append({**j, "ok": False, "seconds": config.JUDGE_TIMEOUT,
+                            "error": f"pas de réponse en {config.JUDGE_TIMEOUT} s"})
     skipped = [{**j, "ok": False, "skipped": True, "error": f"{j['key']} manquante"} for j in judges if not j["available"]]
     return results + skipped, aggregate(results)
 
@@ -394,7 +471,7 @@ def gate(rid: str, plan: dict, evidence: dict | None, log: Log = print, ask: Opt
               "criteria": CRITERIA, "before": ag, "judges_before": results, "corrections": [],
               "aggregate": ag, "judges": results, "rejudged": False, "publish": True, "decision": ""}
     if not ag["judges_ok"]:
-        log("  ⚠ Aucun juge n'a répondu : publication sans contrôle")
+        log("  ⚠ Aucun juge n'a répondu : on continue sans contrôle (voir runs/<id>/llm_errors.log)")
         report["decision"] = "aucun juge n'a répondu"
         cache.save(rid, "judge", report)
         return plan, True
