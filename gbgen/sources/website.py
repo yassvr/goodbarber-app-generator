@@ -169,6 +169,18 @@ def parse_page(url: str, html: str, ev: Evidence) -> tuple[Source, list[str]]:
         if href.startswith("mailto:") and "email" not in ev.contact:
             ev.contact["email"] = href[7:].split("?")[0]
 
+    # vidéos YouTube intégrées ou liées sur le site officiel : forcément les siennes
+    for tag in soup.find_all(["iframe", "a"]):
+        link = tag.get("src") or tag.get("data-src") or tag.get("href") or ""
+        m = YT_RE.search(link)
+        if m and not any(m.group(1) in (s.url or "") for s in ev.sources):
+            ev.sources.append(Source(kind=SourceKind.search, url=f"https://www.youtube.com/watch?v={m.group(1)}",
+                                     title=(tag.get("title") or tag.get_text(" ", strip=True) or title)[:150],
+                                     data={"on_site": True, "page": url}))
+    feed = soup.find("link", rel=lambda v: v and "alternate" in v, type=re.compile(r"rss|atom"))
+    if feed and feed.get("href") and "comments" not in feed["href"]:
+        ev.contact.setdefault("_feed", urljoin(url, feed["href"]))
+
     text = clean_text(soup)
     if "phone" not in ev.contact and (m := PHONE_RE.search(text)):
         ev.contact["phone"] = m.group(0)
@@ -212,6 +224,51 @@ def _from_jsonld(items, ev: Evidence):
             ev.contact["hours"] = ", ".join(oh) if isinstance(oh, list) else str(oh)
 
 
+YT_RE = re.compile(r"(?:youtube(?:-nocookie)?\.com/(?:embed/|watch\?v=)|youtu\.be/)([\w-]{11})")
+
+
+def read_feed(url: str, ev: Evidence, client, log=lambda *_: None, limit: int = 10) -> int:
+    """Articles du blog via le flux RSS du site (WordPress : /feed/) : titre, date, résumé, image, texte."""
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    try:
+        r = client.get(url)
+        if r.status_code != 200 or "<rss" not in r.text[:500] and "<feed" not in r.text[:500]:
+            return 0
+        root = ET.fromstring(r.content)
+    except Exception:
+        return 0
+    ns = {"content": "http://purl.org/rss/1.0/modules/content/", "media": "http://search.yahoo.com/mrss/"}
+    n = 0
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        link = (it.findtext("link") or "").strip()
+        if not title or not link or any(s.url == link for s in ev.sources):
+            continue
+        raw = it.findtext("content:encoded", namespaces=ns) or it.findtext("description") or ""
+        soup = BeautifulSoup(raw, "html.parser")
+        img = soup.find("img")
+        image = (img.get("src") if img else None) or next(
+            (e.get("url") for e in list(it.findall("media:content", ns)) + list(it.findall("enclosure"))
+             if (e.get("type") or "image").startswith("image")), None)
+        date = None
+        try:
+            date = parsedate_to_datetime(it.findtext("pubDate") or "").date().isoformat()
+        except Exception:
+            pass
+        ev.sources.append(Source(kind=SourceKind.article, url=link, title=title,
+                                 text=soup.get_text(" ", strip=True)[:4000],
+                                 data={"feed": True, "date": date, "image": image}))
+        if image:
+            ev.images.append(Asset(url=urljoin(link, image), alt=title, source_url=link))
+        n += 1
+        if n >= limit:
+            break
+    if n:
+        log(f"  blog : {n} article(s) du flux {url}")
+    return n
+
+
 PRIORITY_RE = re.compile(r"tarif|abonnement|prix|formule|planning|cours|coach|equipe|essai|decouverte|horaire|carte|menu|"
                          r"reserv|chambre|programme|billet|adhe|benevol|soin|produit|collection|concert|agenda", re.I)
 
@@ -242,6 +299,10 @@ def crawl(url: str, ev: Evidence, max_pages: int = config.MAX_PAGES, log=lambda 
             # pages métier d'abord (tarifs, planning, coachs, carte...) : ce sont elles qui font les rubriques
             queue.sort(key=lambda l: (len(branch) > 1 and not urlparse(l).path.startswith(branch),
                                       not PRIORITY_RE.search(urlparse(l).path)))
+        # blog : flux annoncé par le site, sinon l'adresse WordPress habituelle
+        feed = ev.contact.pop("_feed", None)
+        if not (feed and read_feed(feed, ev, client, log)):
+            read_feed(url.rstrip("/") + "/feed/", ev, client, log)
     # dédoublonne les images
     uniq, seen_img = [], set()
     for a in ev.images:

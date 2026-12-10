@@ -390,3 +390,81 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
                            items=[ContentItem(title=k.capitalize(), link=v) for k, v in ev.socials.items()],
                            why="Suivre l'actualité"))
     return out
+
+
+def enrich_sections(inp: BusinessInput, ev: Evidence, cat: str, out: list[Section], log=lambda *_: None) -> list[Section]:
+    """Accueil riche : actualités du blog, vidéos du site, galerie d'au moins 6 photos, quand les sources le
+    permettent (l'IA ou l'heuristique en laisse souvent trop peu)."""
+    name = inp.name
+    added = []
+    # 1. actualités : articles du flux RSS du site
+    posts = [s for s in ev.sources if s.data.get("feed")]
+    if posts:
+        news = next((x for x in out if x.type == SectionType.article), None)
+        if news is None:
+            news = Section(id="news", title="Actualités", type=SectionType.article, icon="newspaper", items=[],
+                           why="Suivre la vie de la structure")
+            out.insert(min(2, len(out)), news)
+        have = {_ascii(it.title) for it in news.items}
+        for s in posts:
+            if len(news.items) >= 8:
+                break
+            if _ascii(s.title) in have:
+                continue
+            have.add(_ascii(s.title))
+            news.items.append(ContentItem(title=s.title, date=s.data.get("date"), image_url=s.data.get("image"),
+                                          summary=_first_sentences(s.text, 2, 300), body=_first_sentences(s.text, 10, 2500),
+                                          link=s.url, source_url=s.url))
+        added.append(f"{news.title} ({len(news.items)})")
+    # 2. vidéos intégrées au site officiel
+    vids = [s for s in ev.sources if s.data.get("on_site")]
+    if vids:
+        sec = next((x for x in out if x.type == SectionType.video), None)
+        if sec is None:
+            sec = Section(id="videos", title="Vidéos", type=SectionType.video, icon="play", items=[], why="Voir les actions en images")
+            out.append(sec)
+        have = {it.link for it in sec.items}
+        for s in vids[:8]:
+            vid = s.url.rsplit("=", 1)[-1]
+            if s.url not in have and len(sec.items) < 8:
+                sec.items.append(ContentItem(title=s.title or name, link=s.url, source_url=s.data.get("page") or s.url,
+                                             image_url=f"https://img.youtube.com/vi/{vid}/hqdefault.jpg"))
+        added.append(f"{sec.title} ({len(sec.items)})")
+    # 3. galerie : au moins 6 photos quand le site en a
+    imgs = [a for a in ev.images if _good_image(a, name)]
+    gal = next((x for x in out if x.type == SectionType.gallery), None)
+    if len(imgs) >= 3 and (gal is None or len(gal.items) < 6):
+        if gal is None:
+            gal = Section(id="gallery", title="Galerie", type=SectionType.gallery, icon="image", items=[],
+                          why="Montrer les actions et les lieux")
+            out.append(gal)
+        have = {it.image_url for it in gal.items}
+        titles = {_ascii(it.title) for it in gal.items}
+        for a in imgs:
+            if len(gal.items) >= 12:
+                break
+            if a.url in have:
+                continue
+            t = (a.alt or "").strip()
+            t = t if t and not t.lower().startswith("og:") and len(t) < 90 else name
+            base, k = t, 2
+            while _ascii(t) in titles:
+                t, k = f"{base} ({k})", k + 1
+            titles.add(_ascii(t))
+            have.add(a.url)
+            gal.items.append(ContentItem(title=t, image_url=a.url, source_url=a.source_url))
+        added.append(f"{gal.title} ({len(gal.items)})")
+    if added:
+        log(f"  + contenus ajoutés depuis le site : {', '.join(added)}")
+    return out
+
+
+def split_paragraphs(text: str, per: int = 3) -> str:
+    """Sans IA : un long bloc devient des paragraphes courts (3 phrases), sans doublon de phrase."""
+    sents, seen = [], set()
+    for x in re.split(r"(?<=[.!?])\s+", clean_md(text or "")):
+        k = _ascii(x)[:80]
+        if x.strip() and k not in seen:
+            seen.add(k)
+            sents.append(x.strip())
+    return "\n\n".join(" ".join(sents[i:i + per]) for i in range(0, len(sents), per))

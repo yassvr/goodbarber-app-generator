@@ -6,6 +6,7 @@ Responsable : rôle B (analyse IA + contenu).
 """
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -184,3 +185,70 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
                            items=[ContentItem(title=k.capitalize(), link=v) for k, v in ev.socials.items()],
                            why="Suivre l'actualité"))
     return out
+
+
+class PageText(BaseModel):
+    id: str = Field(description="id de la rubrique, recopié")
+    intro: str = Field(description="2 à 3 phrases d'accroche, claires et chaleureuses")
+    points: list[str] = Field(default_factory=list, description="3 à 6 points courts (une ligne chacun)")
+    cta: str = Field(default="", description="appel à l'action d'une phrase (ex. « Devenez bénévole : écrivez-nous ! »)")
+
+
+class PagesText(BaseModel):
+    pages: list[PageText]
+
+
+def _page_html(p: PageText) -> str:
+    import html as h
+    out = "".join(f"<p>{h.escape(x.strip())}</p>" for x in re.split(r"\n\s*\n", p.intro) if x.strip())
+    if p.points:
+        out += "<ul>" + "".join(f"<li>{h.escape(x.strip(' -•'))}</li>" for x in p.points if x.strip()) + "</ul>"
+    if p.cta.strip():
+        out += f"<p><strong>{h.escape(p.cta.strip())}</strong></p>"
+    return out
+
+
+def polish_pages(inp: BusinessInput, sections: list[Section], log=lambda *_: None) -> list[Section]:
+    """Pages de présentation (À propos, Nos actions, Adhérer...) : un seul appel IA réécrit chaque texte brut du
+    site en accroche + points + appel à l'action, en gardant seulement ce qui parle du sujet de la rubrique.
+    Sans IA : paragraphes courts. Les doublons d'une même page sont retirés."""
+    pages = [s for s in sections if s.type == SectionType.custom_page and s.items]
+    for s in pages:  # même texte deux fois dans une page (deux sources) : un seul
+        seen, keep = set(), []
+        for it in s.items:
+            k = re.sub(r"\W+", "", (it.body or it.summary or it.title).lower())[:300]
+            if k not in seen:
+                seen.add(k)
+                keep.append(it)
+        s.items = keep
+    todo = [s for s in pages if "<" not in (s.items[0].body or "") and len(s.items[0].body or "") > 250]
+    if not todo:
+        return sections
+    if llm.available():
+        prompt = (f"Entité : {inp.name}. Réécris le texte de chaque rubrique de son application mobile.\n"
+                  "Pour chaque rubrique : garde UNIQUEMENT les informations qui concernent le sujet de la rubrique "
+                  "(ex. « Adhérer » : comment rejoindre, devenir bénévole, adhérer ; pas les remerciements d'un événement), "
+                  "n'invente rien (ni prix, ni date, ni chiffre), style court et lisible sur téléphone.\n")
+        for s in todo:
+            txt = "\n\n".join((it.body or it.summary) for it in s.items)[:2500]
+            prompt += f"\n## id={s.id} | rubrique « {s.title} »\n{txt}\n"
+        try:
+            res = llm.structured(PagesText, SYSTEM, prompt, max_tokens=4000).pages
+            by_id = {p.id: p for p in res}
+            n = 0
+            for s in todo:
+                p = by_id.get(s.id)
+                if p and p.intro.strip():
+                    it = s.items[0]
+                    it.body = _page_html(p)
+                    s.items = [it]  # le texte réécrit couvre les autres extraits de la page
+                    n += 1
+            log(f"  textes des pages réécrits : {n}/{len(todo)}")
+            return sections
+        except Exception as e:  # noqa: BLE001
+            llm.log_error("pages", repr(e))
+            log("  ⚠ réécriture des pages indisponible : paragraphes courts")
+    for s in todo:
+        for it in s.items:
+            it.body = fallback.split_paragraphs(it.body or it.summary)
+    return sections

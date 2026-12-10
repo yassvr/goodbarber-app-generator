@@ -135,6 +135,15 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     # rubriques incontournables du type (tarifs, planning...) quand une page source existe, même si l'IA les a oubliées
     from .ai.fallback import ensure_core_sections
     sections = ensure_core_sections(inp, ev, an.category_key, sections, log=log)
+    # accueil riche : blog, vidéos du site, galerie fournie ; puis textes de pages courts et ciblés (en cache)
+    from .ai import polish_pages
+    from .ai.fallback import enrich_sections
+    if (c := cache.load(rid, "sections_final")) is not None:
+        sections = [Section.model_validate(x) for x in c]
+    else:
+        sections = enrich_sections(inp, ev, an.category_key, sections, log=log)
+        sections = polish_pages(inp, sections, log=log)
+        cache.save(rid, "sections_final", [s.model_dump() for s in sections])
     log(f"   → {len(sections)} sections: {[s.title for s in sections]}")
 
     # Filtre : jamais de faits divers (décès, accidents, procès...) dans une app vitrine

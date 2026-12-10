@@ -346,10 +346,12 @@ def clean_text(b: str) -> str:
 
 def body_html(it: ContentItem) -> str:
     b = (it.body or it.summary or "").strip()
-    if b and "<" not in b:
-        b = clean_text(b)
-    if b and "<" not in b:  # texte brut -> paragraphes
-        b = "".join(f"<p>{html.escape(p.strip())}</p>" for p in re.split(r"\n\s*\n", b) if p.strip())
+    if b and "<" not in b:  # texte brut -> paragraphes courts (entités déjà présentes décodées : pas de double échappement)
+        paras = [clean_text(html.unescape(p.strip())) for p in re.split(r"\n\s*\n", b) if p.strip()]
+        if len(paras) == 1 and len(paras[0]) > 500:
+            sents = re.split(r"(?<=[.!?])\s+", paras[0])
+            paras = [" ".join(sents[i:i + 3]) for i in range(0, len(sents), 3)]
+        b = "".join(f"<p>{html.escape(p)}</p>" for p in paras if p)
     return b + provenance_html(it)
 
 
@@ -387,7 +389,9 @@ class McpPublisher:
         self.ours: set[str] = set()
         self.used_ids: set[str] = set()
         self._photo_shape: tuple | None = None
-        self.filled: set[str] = set()  # ids des pages avec au moins un contenu publié
+        self.filled: set[str] = set()
+        self._img_shape: dict | None = None
+        self._img_err = False  # ids des pages avec au moins un contenu publié
         self._photo_err_noted = False
         self.created_app_id: str | None = None  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
@@ -529,8 +533,9 @@ class McpPublisher:
         # Palette GoodBarber (items lus sur une vraie app) -> rôle de nos couleurs, texte toujours contrasté
         mapping = {
             "header.background": pc, "header.title": on_p,
-            # couleurs principales : 1 = fond des pages, 2 = titres, 3 = texte, 4 = liens / accents
-            "main.color_1": "#FFFFFF", "main.color_2": title, "main.color_3": text, "main.color_4": pc,
+            # couleurs principales (lu sur l'app publiée) : 1 = liens / accents, 2 = titres, 3 = texte,
+            # 4 = fond des contenus. La marque ne va jamais en fond de texte.
+            "main.color_1": pc, "main.color_2": title, "main.color_3": text, "main.color_4": "#FFFFFF",
             "app.background": "#FFFFFF",
             "menu.background": "#FFFFFF", "menu.enabled": pc, "menu.disabled": "#9AA5AB",
             "buttons.level1_background": pc, "buttons.level1_text": on_p,
@@ -687,7 +692,9 @@ class McpPublisher:
             n = 0
             for cid in sorted(items, reverse=True):  # le plus récent d'un titre est gardé, les doublons partent
                 t = items[cid]
-                ok_title = norm(t) in keep and not NON_LATIN.search(t) and not PLACEHOLDER_TITLE.match(t)
+                base = re.sub(r"\s*\(\d+\)$", "", t)
+                ok_title = (norm(t) in keep or (ctype == "photo" and norm(base) in keep)) \
+                    and not NON_LATIN.search(t) and not PLACEHOLDER_TITLE.match(t)
                 if ok_title and norm(t) not in kept_titles:
                     kept_titles.add(norm(t))
                     continue
@@ -742,19 +749,26 @@ class McpPublisher:
                 title = self.plan.app_name if ("|" in it.title or len(it.title) > 60) else it.title
                 link = (f'<p><a href="{html.escape(it.link)}">{html.escape(it.link if s.type == SectionType.links else "En savoir plus")}</a></p>'
                         if it.link and it.link.startswith("http") else "")
-                blocks.append({"kind": "text", "text": f"<h2>{html.escape(title)}</h2>{body_html(it)}{link}"})
+                body = body_html(it)
+                if not plain(body) and not link:
+                    continue  # pas de bloc texte vide
+                blocks.append({"kind": "text", "text": f"<h2>{html.escape(html.unescape(title))}</h2>{body}{link}"})
                 self.count(it)
             if pid:
                 # on remplace le contenu laissé par un run précédent au lieu de l'empiler
                 ok, cur = await self.gb.call("content_get", {**self.app, "type": "page", "content_id": pid,
                                                              "with_blocks": True})
                 old = [as_int(d.get("block_id") or d.get("id")) for d in walk(cur) if d.get("block_id")] if ok else []
+                old += [as_int(b.get("id")) for d in (walk(cur) if ok else []) if isinstance(d.get("blocks"), list)
+                        for b in d["blocks"] if isinstance(b, dict) and b.get("id") and as_int(b.get("id")) not in old]
                 for bid in [b for b in old if b]:
                     await self.call("content_remove", {"type": "page", "content_id": pid, "block_id": bid},
                                     f"ancien bloc {bid}", quiet_ok=True)
                 for k in range(0, len(blocks), 10):
-                    await self.call("content_add", {"type": "page", "content_id": pid, "blocks": blocks[k:k + 10]},
-                                    f"page {s.title} : blocs {k + 1}-{min(k + 10, len(blocks))}")
+                    ok, _ = await self.call("content_add", {"type": "page", "content_id": pid, "blocks": blocks[k:k + 10]},
+                                            f"page {s.title} : blocs {k + 1}-{min(k + 10, len(blocks))}")
+                    if ok:
+                        self.filled.add(str(page.get("id")))
             else:
                 self.step(f"page {s.title}", False, "id de page inconnu, contenu non ajouté")
             return
@@ -965,7 +979,7 @@ class McpPublisher:
         room = 20 - len(kept)
         for p in mine:
             # une page vide donnerait des vignettes grises sur l'accueil : seulement les pages remplies
-            if str(p.get("type") or "") in ("articles", "events", "photo_galleries", "videos", "map", "") \
+            if str(p.get("type") or "") in ("articles", "events", "photo_galleries", "videos", "map", "about_page", "") \
                     and str(p.get("id")) not in shown and str(p.get("id")) in self.filled:
                 if room <= 0:
                     self.step(f"bloc d'accueil {p.get('name')}", False, "accueil plein (20 blocs), bloc non ajouté")
@@ -1149,7 +1163,7 @@ class McpPublisher:
             await self.hero_slides(str(hero["id"]), pages, cta_label, cta_link, tagline)
         # 2. ordre : héros, nos rubriques (galerie, carte...), mentions légales à la fin
         ours = [b for b in blocks if b.get("type") == "content" and str(b.get("page")) in self.used_ids]
-        prio = {"photo_galleries": 1, "articles": 2, "events": 2, "map": 3}
+        prio = {"articles": 1, "about_page": 2, "videos": 3, "photo_galleries": 4, "events": 2, "map": 6}
         ours.sort(key=lambda b: prio.get(str(pages.get(str(b.get("page")), {}).get("type")), 5))
         legal = [b for b in blocks if b.get("type") in ("legal", "copyright")]
         order = ([hero] if hero else []) + ours + legal
@@ -1158,17 +1172,42 @@ class McpPublisher:
                                                 "changes": [{"intent": "order", "value": {"position": pos}}]})
         self.step("ordre de l'accueil", True, " > ".join(str(b.get("header_title") if b.get("type") != "navigation"
                                                                else "héros") for b in order))
-        # 3. lisibilité : texte clair sur les blocs à fond foncé (mentions légales)
-        for b in legal:
-            tgt = {"scope": "home_block", "item": str(b["id"])}
-            opts = [o for o in await self.options(tgt, ("colors",)) if o.get("intent") == "colors"]
-            bg = next((o.get("current") for o in opts if "background" in norm(f"{o.get('item')} {o.get('label')}")
-                       and isinstance(o.get("current"), str) and o["current"].startswith("#")), None)
-            if bg:
-                txt = on_color(bg)
-                await self.apply_options(tgt, opts, lambda o: txt if "background" not in norm(
-                    f"{o.get('item')} {o.get('label')}") and o.get("detail") in (None, "color") else None,
-                    "contraste des mentions légales")
+        # 3. couleurs propres à chaque bloc (elles priment sur la palette) : fixées depuis notre palette
+        for b in ([hero] if hero else []) + ours + legal:
+            await self.block_colors(str(b["id"]), "hero" if b is hero else "block")
+
+    async def block_colors(self, block_id: str, role: str) -> None:
+        """Héros : voile sombre de la marque et textes blancs. Autres blocs : fond blanc, titres et textes foncés,
+        liens et boutons à la couleur de la marque. Contraste vérifié (4,5:1)."""
+        from ..identity import contrast, darken, readable_on
+        i = self.plan.identity
+        pc = readable_on(i.primary)
+        dark = readable_on(darken(pc, 0.55), ratio=7)
+        text = "#1F2328"
+        bg = dark if role == "hero" else "#FFFFFF"
+        tgt = {"scope": "home_block", "item": block_id}
+        opts = [o for o in await self.options(tgt, ("colors",)) if o.get("intent") == "colors"]
+
+        def pick(o):
+            if o.get("detail") not in (None, "color"):
+                return None
+            key = norm(f"{o.get('item')} {o.get('label')}")
+            if "opacity" in key:
+                return None
+            if "button" in key or "cta" in key:
+                return pc if "background" in key else on_color(pc)
+            if "background" in key or ("cell" in key and "title" not in key and "text" not in key):
+                return bg
+            if "border" in key or "separator" in key:
+                return "#E5E7EB" if role != "hero" else None
+            if any(k in key for k in ("title", "text", "subtitle", "link", "summary", "date", "author", "color")):
+                if role == "hero":
+                    return "#FFFFFF"
+                want = pc if "link" in key else (dark if "title" in key else text)
+                return want if contrast(want, bg) >= 4.5 else text
+            return None
+        if opts:
+            await self.apply_options(tgt, opts, pick, f"couleurs du bloc {block_id}")
 
     async def hero_slides(self, block_id: str, pages: dict, cta_label: str, cta_link: dict | None, tagline: str) -> None:
         tgt = {"scope": "home_block", "item": block_id}
@@ -1215,9 +1254,21 @@ class McpPublisher:
                 for ch in changes:
                     ok2, _ = await self.gb.call("myapp_change", {**self.app, "target": et, "changes": [ch]})
                     ok = ok or ok2
-            if sl["image"]:  # une image va seule dans son appel
-                await self.gb.call("myapp_change", {**self.app, "target": et, "changes": [
-                    {"intent": "images", "item": "link", "detail": "image", "value": sl["image"]}]})
+            if sl["image"]:  # une image va seule dans son appel ; formes essayées tour à tour, la bonne retenue
+                shapes = [self._img_shape] if self._img_shape else []
+                shapes += [s for s in ({"item": "link", "detail": "image"}, {"item": "link.image"},
+                                       {"item": "image"}, {"item": "link", "detail": "background_image"}) if s not in shapes]
+                err = None
+                for sh in shapes:
+                    ok_i, err = await self.gb.call("myapp_change", {**self.app, "target": et, "changes": [
+                        {"intent": "images", **sh, "value": sl["image"]}]})
+                    if ok_i:
+                        self._img_shape = sh
+                        break
+                else:
+                    if not self._img_err:
+                        self._img_err = True
+                        self.step("images du héros", False, err)
             done += ok
         # diapos du modèle en trop : on les retire (sinon « Lunch menu », « Open day »... restent)
         removed = 0
@@ -1269,6 +1320,9 @@ class McpPublisher:
                 continue
             ptype = PAGE_TYPE.get(s.type)
             if not ptype:
+                continue
+            if not s.items and ptype not in ("web_page", "contact", "map"):
+                self.info(f"rubrique {s.title}", "rien trouvé à publier : page non créée")
                 continue
             page = await self.add_page(s.title, ptype, existing)
             if not page:
