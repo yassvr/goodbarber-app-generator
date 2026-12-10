@@ -323,6 +323,8 @@ def usable_image(u: str | None) -> bool:
     """Photo publique au format accepté par GoodBarber (JPEG, PNG, GIF) et qui ressemble à une vraie photo."""
     if not is_public_url(u):
         return False
+    if re.search(r"cdninstagram|fbcdn|scontent[.-]", u or "", re.I):  # liens signés qui expirent
+        return False
     if u in _IMG_OK:
         return _IMG_OK[u]
     ok = False
@@ -466,6 +468,8 @@ class McpPublisher:
         self._img_err = False  # ids des pages avec au moins un contenu publié
         self._photo_err_noted = False
         self._block_shape: tuple | None = None
+        self._fallback_pool: list[str] | None = None
+        self._fallback_k = 0
         self._block_err_noted = False
         self.created_app_id: str | None = None  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
@@ -833,11 +837,26 @@ class McpPublisher:
     def count(self, it: ContentItem) -> None:
         self.stats["generated" if it.generated else "collected"] += 1
 
+    def fallback_image(self) -> str | None:
+        """Photo de repli (bandeau, galerie...) pour un élément sans image utilisable, différente à chaque appel :
+        une vignette peut réutiliser une photo déjà publiée ailleurs, plutôt qu'une case grise."""
+        if self._fallback_pool is None:
+            self._fallback_pool = list(dict.fromkeys(self.hero_images(12)))
+        if not self._fallback_pool:
+            return None
+        u = self._fallback_pool[self._fallback_k % len(self._fallback_pool)]
+        self._fallback_k += 1
+        return u
+
     async def fill(self, s: Section, page: dict) -> None:
         ptype = page["type"]
         items = s.items[: config.GOODBARBER_MAX_ITEMS]
         if not items:
             return
+        if s.type not in (SectionType.gallery, SectionType.video, SectionType.social, SectionType.links):
+            for it in items:  # image refusée (format, taille, lien expiré) : photo de repli
+                if not usable_image(it.image_url) and (fb := self.fallback_image()):
+                    it.image_url = fb
         if ptype == "about_page":
             pid = as_int(page.get("id"))
             blocks = []

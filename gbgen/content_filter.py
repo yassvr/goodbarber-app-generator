@@ -110,6 +110,8 @@ def tidy_plan(plan, ev=None, log=lambda *_: None) -> None:
         for it in sec.items:
             for f in ("title", "body", "summary", "image_url", "link", "source_url", "address"):
                 setattr(it, f, _unescape(getattr(it, f)))
+            if it.image_url and re.search(r"cdninstagram|fbcdn|scontent[.-]", it.image_url, re.I):
+                it.image_url = None  # lien signé Instagram / Facebook : expire, GoodBarber ne peut pas le lire
         keep, seen = [], set()
         gallery = getattr(sec.type, "value", sec.type) == "gallery"
         for it in sec.items:
