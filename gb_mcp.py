@@ -25,12 +25,11 @@ async def main(argv):
     if cmd == "login":
         from gbgen.goodbarber import mcp_client
         mcp_client.INTERACTIVE = True  # seule commande qui ouvre le navigateur
-        # repartir de zéro : un jeton expiré ou refusé ne doit pas bloquer la reconnexion
+        # repartir de zéro : nouvel enregistrement du client OAuth + nouveaux jetons. GoodBarber oublie
+        # les clients enregistrés après un moment (« redirect_uri is not registered for this client »).
         try:
-            d = json.loads(token_file().read_text(encoding="utf-8"))
-            d.pop("tokens", None)
-            token_file().write_text(json.dumps(d, indent=2), encoding="utf-8")
-        except Exception:
+            token_file().unlink()
+        except FileNotFoundError:
             pass
     if cmd == "status":
         print(f"Serveur : {config.GOODBARBER_MCP_URL}\nFichier de jetons : {token_file()}\n"

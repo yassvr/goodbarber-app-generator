@@ -121,6 +121,21 @@ class _CallbackServer:
             pass
 
 
+def _messages(e: BaseException) -> str:
+    out = [str(e)] + [_messages(x) for x in (getattr(e, "exceptions", None) or [])]
+    if e.__cause__:
+        out.append(_messages(e.__cause__))
+    return " | ".join(out)
+
+
+def forget_client() -> None:
+    """Efface l'enregistrement du client OAuth et les jetons (ils seront recréés au prochain login)."""
+    try:
+        token_file().unlink()
+    except FileNotFoundError:
+        pass
+
+
 # Seul « python gb_mcp.py login » ouvre le navigateur. Ailleurs (API web, pipeline), une connexion
 # expirée échoue tout de suite avec un message clair au lieu d'attendre une page que personne ne voit.
 INTERACTIVE = False
@@ -163,6 +178,8 @@ async def refresh_if_needed(log=lambda *_: None) -> None:
         r = await c.post(url, data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
                                     "client_id": client["client_id"], "resource": config.GOODBARBER_MCP_URL})
     if r.status_code != 200:
+        if "invalid_client" in r.text or "redirect_uri" in r.text or "invalid_grant" in r.text:
+            forget_client()  # client ou jeton oublié par GoodBarber : le prochain login repart de zéro
         raise RuntimeError(f"{LOGIN_HINT} (rafraîchissement refusé : HTTP {r.status_code})")
     new = r.json()
     new.setdefault("refresh_token", tok["refresh_token"])
@@ -197,6 +214,11 @@ def _make_auth(log):
         ok = await asyncio.to_thread(cb.done.wait, 300)
         cb.stop()
         if not ok or "code" not in cb.result:
+            err = json.dumps(cb.result)
+            if any(w in err for w in ("redirect_uri", "invalid_client", "unauthorized_client")):
+                forget_client()
+                raise RuntimeError("GoodBarber ne reconnaît plus ce client OAuth : il a été effacé, relance "
+                                   "python gb_mcp.py login")
             raise RuntimeError(f"OAuth GoodBarber annulé ou expiré : {cb.result or 'pas de réponse'}")
         return AuthorizationCodeResult(code=cb.result["code"], state=cb.result.get("state"),
                                        iss=cb.result.get("iss"))
@@ -280,9 +302,17 @@ class GoodBarberMCP:
         if not INTERACTIVE:
             await refresh_if_needed(self.log)
         self._stack = AsyncExitStack()
-        http = await self._stack.enter_async_context(create_mcp_http_client(auth=_make_auth(self.log)))
-        self.client = await self._stack.enter_async_context(
-            Client(streamable_http_client(config.GOODBARBER_MCP_URL, http_client=http)))
+        try:
+            http = await self._stack.enter_async_context(create_mcp_http_client(auth=_make_auth(self.log)))
+            self.client = await self._stack.enter_async_context(
+                Client(streamable_http_client(config.GOODBARBER_MCP_URL, http_client=http)))
+        except BaseException as e:
+            await self._stack.aclose()
+            txt = _messages(e)
+            if any(w in txt for w in ("invalid_client", "redirect_uri", "unauthorized_client")):
+                forget_client()  # client OAuth oublié par GoodBarber : on le recrée au prochain login
+                raise RuntimeError(f"{LOGIN_HINT} (client OAuth effacé, il sera recréé)") from e
+            raise
         lt = await self.client.list_tools()
         self.tools = {t.name: (t.inputSchema if hasattr(t, "inputSchema") else {}) for t in lt.tools}
         return self
