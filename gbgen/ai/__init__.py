@@ -10,7 +10,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from ..models import BusinessInput, BusinessProfile, ContentItem, Evidence, Section, SourceKind, VisualIdentity
+from ..models import BusinessInput, BusinessProfile, ContentItem, Evidence, Section, SectionType, SourceKind, VisualIdentity
 from . import fallback, llm
 
 SYSTEM = (
@@ -68,7 +68,11 @@ def analyze(inp: BusinessInput, ev: Evidence, log=lambda *_: None) -> Analysis:
         + "\n\nAnalyse cette entreprise: résumé, catégorie, activités, publics cibles et leurs besoins, "
           "ton de communication, faits clés vérifiés. Propose un nom d'app et un slogan."
     )
-    return llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
+    try:
+        return llm.structured(Analysis, SYSTEM, prompt, max_tokens=4000)
+    except Exception as e:  # noqa: BLE001 - clé invalide, quota, réseau : on continue sans IA
+        log(f"  ⚠ IA indisponible ({str(e)[:120]}) : analyse heuristique")
+        return fallback.analyze(inp, ev)
 
 
 def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identity: VisualIdentity,
@@ -93,4 +97,14 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
            + ", ".join(t[1] for t in fallback.TEMPLATES.get(analysis.category_key, [])) + "."
            if fallback.TEMPLATES.get(analysis.category_key) else "")
     )
-    return llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
+    try:
+        out = llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections
+    except Exception as e:  # noqa: BLE001
+        log(f"  ⚠ IA indisponible ({str(e)[:120]}) : sections heuristiques")
+        return fallback.sections(inp, ev, analysis)
+    # les réseaux sociaux trouvés ont toujours leur rubrique
+    if ev.socials and not any(s.type == SectionType.social for s in out):
+        out.append(Section(id="social", title="Réseaux", type=SectionType.social, icon="share",
+                           items=[ContentItem(title=k.capitalize(), link=v) for k, v in ev.socials.items()],
+                           why="Suivre l'actualité"))
+    return out
