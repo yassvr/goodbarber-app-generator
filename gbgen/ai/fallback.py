@@ -21,7 +21,8 @@ KEYWORDS = {
     "tourism": ["visite", "excursion", "plage", "randonnée", "tourisme", "croisière", "location"],
     "shop": ["boutique", "magasin", "produits", "achat", "commande", "4711", "47"],
     "association": ["association", "bénévole", "adhérent", "adhésion", "9499"],
-    "sport": ["club", "sport", "match", "entraînement", "licence", "9312"],
+    "sport": ["club", "sport", "match", "entraînement", "licence", "9312", "9313", "salle de sport", "fitness",
+              "musculation", "coach", "cours collectifs", "abonnement", "cardio", "crossfit", "yoga", "pilates"],
     "media": ["journal", "actualité", "rédaction", "média"],
     "culture": ["musée", "festival", "concert", "théâtre", "exposition", "patrimoine"],
     "health": ["santé", "cabinet", "médecin", "kiné", "soin", "8690"],
@@ -58,7 +59,48 @@ AUDIENCES = {
     "brand": [("Clients", ["produits", "nouveautés", "boutique"]), ("Communauté", ["réseaux", "actualités"])],
     "media": [("Lecteurs", ["actualités", "vidéos"])],
     "culture": [("Public", ["programme", "billetterie", "s'y rendre"])],
+    "sport": [("Adhérents", ["planning des cours", "horaires", "coachs", "actualités du club"]),
+              ("Futurs adhérents", ["tarifs et abonnements", "séance d'essai", "s'y rendre"])],
+    "restaurant": [("Clients", ["carte / menu", "horaires", "réserver"]), ("Touristes", ["s'y rendre", "avis", "photos"])],
+    "cafe": [("Habitués", ["carte", "horaires", "nouveautés"]), ("Passants / touristes", ["s'y rendre", "photos"])],
+    "hotel": [("Voyageurs", ["chambres", "tarifs", "réserver"]), ("Visiteurs", ["services", "s'y rendre"])],
+    "tourism": [("Touristes", ["activités", "tarifs", "réserver"]), ("Groupes", ["offres", "contact"])],
+    "shop": [("Clients", ["produits", "horaires", "nouveautés"]), ("Nouveaux clients", ["s'y rendre", "contact"])],
+    "health": [("Patients", ["prendre rendez-vous", "horaires", "soins proposés"]), ("Nouveaux patients", ["s'y rendre", "contact"])],
 }
+
+# Sections métier par catégorie : (id, titre, icône, type, motif cherché dans l'URL / le titre des pages du site, pourquoi).
+# Chaque section n'est créée que si une page du site officiel correspond : le contenu vient de cette page.
+TEMPLATES = {
+    "sport": [("pricing", "Tarifs & abonnements", "tag", "custom_page", r"tarif|abonnement|prix|formule|offre", "Choisir sa formule"),
+              ("hours", "Horaires", "clock", "custom_page", r"horaire|ouverture", "Savoir quand venir"),
+              ("planning", "Planning des cours", "calendar", "custom_page", r"planning|cours|activit|seance|programme", "Réserver son cours"),
+              ("coachs", "Coachs", "users", "custom_page", r"coach|equipe|staff|entraineur", "Connaître l'équipe"),
+              ("trial", "Essai gratuit", "star", "custom_page", r"essai|seance.gratuite|decouverte|inscription", "Venir tester")],
+    "restaurant": [("menu", "La carte", "book", "custom_page", r"carte|menu|plats|formule", "Voir ce qu'on mange"),
+                   ("hours", "Horaires", "clock", "custom_page", r"horaire|ouverture", "Savoir quand venir"),
+                   ("booking", "Réserver", "calendar", "custom_page", r"reserv|booking", "Réserver une table")],
+    "cafe": [("menu", "La carte", "book", "custom_page", r"carte|menu|boissons|patisserie", "Voir la carte"),
+             ("hours", "Horaires", "clock", "custom_page", r"horaire|ouverture", "Savoir quand venir")],
+    "hotel": [("rooms", "Chambres", "bed", "custom_page", r"chambre|suite|hebergement|logement", "Choisir son séjour"),
+              ("pricing", "Tarifs", "tag", "custom_page", r"tarif|prix|offre", "Comparer les offres"),
+              ("services", "Services", "star", "custom_page", r"service|equipement|spa|piscine", "Préparer son séjour"),
+              ("booking", "Réserver", "calendar", "custom_page", r"reserv|booking", "Réserver")],
+    "tourism": [("activities", "Activités", "compass", "custom_page", r"activit|excursion|visite|balade|sortie", "Choisir une activité"),
+                ("pricing", "Tarifs", "tag", "custom_page", r"tarif|prix", "Comparer les offres"),
+                ("booking", "Réserver", "calendar", "custom_page", r"reserv|booking", "Réserver")],
+    "shop": [("products", "Produits", "bag", "custom_page", r"produit|boutique|collection|gamme|catalogue", "Découvrir les produits"),
+             ("hours", "Horaires", "clock", "custom_page", r"horaire|ouverture", "Savoir quand venir")],
+    "association": [("join", "Adhérer", "user-plus", "custom_page", r"adhe|inscription|rejoindre|benevol|cotisation", "Nous rejoindre"),
+                    ("activities", "Nos actions", "heart", "custom_page", r"activit|action|projet|mission", "Comprendre nos actions")],
+    "health": [("care", "Soins", "heart", "custom_page", r"soin|prestation|specialit|consultation", "Connaître les soins"),
+               ("hours", "Horaires", "clock", "custom_page", r"horaire|ouverture|rendez", "Prendre rendez-vous")],
+    "municipality": [("services", "Démarches", "file", "custom_page", r"demarche|etat.civil|service|urbanisme", "Faire ses démarches")],
+    "culture": [("program", "Programme", "calendar", "custom_page", r"programme|agenda|saison|exposition", "Voir le programme"),
+                ("tickets", "Billetterie", "tag", "custom_page", r"billet|tarif|ticket", "Acheter sa place")],
+}
+# pages de liste (pagination, catégories, tags) : jamais publiées telles quelles
+LISTING_RE = re.compile(r"/page/\d+|[?&]page=|/(category|categorie|tag|tags|author|auteur)/|/(blog|actualites?|news)/?$", re.I)
 
 
 def _ascii(s: str) -> str:
@@ -69,10 +111,13 @@ def name_tokens(name: str) -> list[str]:
     return [t for t in re.findall(r"\w+", _ascii(name)) if len(t) > 2]
 
 
-def about_entity(text: str, name: str) -> bool:
-    """Le texte parle de l'entité (sans tenir compte des accents : « Liberte » = « Liberté »)."""
+def about_entity(text: str, name: str, strict: bool = False) -> bool:
+    """Le texte parle de l'entité (sans tenir compte des accents : « Liberte » = « Liberté »).
+    strict : tous les mots du nom doivent apparaître (évite les homonymes : « Liberte » seul ≠ « Vita Liberte »)."""
     t = _ascii(text)
-    return any(tok in t for tok in name_tokens(name))
+    toks = name_tokens(name)
+    hits = [tok for tok in toks if re.search(rf"\b{re.escape(tok)}", t)]
+    return bool(toks) and (len(hits) == len(toks) if strict else bool(hits))
 
 
 def clean_md(text: str) -> str:
@@ -102,14 +147,22 @@ def analyze(inp: BusinessInput, ev: Evidence) -> "Analysis":
     web = [s for s in ev.sources if s.kind == SourceKind.website]
     meta = next((s.data.get("meta", {}) for s in web), {})
     meta_desc = meta.get("description") or meta.get("og:description") or ""
-    summary = inp.description or meta_desc or next((_first_sentences(s.text) for s in web), "")
-    if cat in ("person", "brand"):  # le « site » trouvé n'est souvent pas officiel : on préfère la description
-        summary = inp.description or next((clean_md(s.text)[:400] for s in ev.sources
-                                           if s.kind != SourceKind.user and about_entity(s.title, inp.name)), summary)
+    # le résumé vient d'abord de ce qu'on a trouvé (site officiel), pas de la description recopiée telle quelle
+    found = meta_desc or next((t for s in web if (t := _first_sentences(s.text))), "")
+    if cat in ("person", "brand") and not found:  # pas de site : un extrait qui parle de l'entité
+        found = next((clean_md(s.text)[:400] for s in ev.sources
+                      if s.kind not in (SourceKind.user, SourceKind.website) and about_entity(s.title, inp.name, strict=True)), "")
+    desc = (inp.description or "").strip()
+    dtoks = [t for t in re.findall(r"\w{4,}", _ascii(desc))]
+    redundant = not dtoks or sum(t in _ascii(found) for t in dtoks) >= 0.6 * len(dtoks)
+    if found and desc and not redundant:  # la description n'apporte quelque chose que si elle dit autre chose
+        summary = f"{found.rstrip('. ')}. {desc[0].upper() + desc[1:]}"
+    else:
+        summary = found or desc
     auds = AUDIENCES.get(cat) or [("Clients locaux", ["infos pratiques", "actualités"]),
                                   ("Visiteurs / touristes", ["découvrir", "s'y rendre"])]
     return Analysis(
-        app_name=inp.name[:30], tagline=tagline_of(meta_desc or summary, inp.name) if (meta_desc or summary) else inp.name,
+        app_name=inp.name[:30], tagline=tagline_of(meta_desc or found or summary, inp.name) if summary else inp.name,
         profile=BusinessProfile(
             summary=summary or inp.name, category=cat,
             audiences=[Audience(name=n, needs=needs) for n, needs in auds],
@@ -130,40 +183,74 @@ def _good_image(a, name: str) -> bool:
     return not re.fullmatch(r"([A-ZÉÈÀ][\w'’-]*\s?){1,4}", alt)
 
 
+def _host(u: str | None) -> str:
+    return (urlparse(u or "").hostname or "").replace("www.", "")
+
+
+def _page_key(s) -> str:
+    return _ascii(urlparse(s.url or "").path.replace("-", " ").replace("_", " ") + " " + s.title)
+
+
 def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Section]:
+    from ..sources.search import DIRECTORY_HOSTS, SOCIAL
     cat = analysis.category_key
     name = inp.name
-    # site « officiel » seulement si son domaine parle de l'entité (sinon c'est un annuaire)
+    user_host = _host(inp.url)
+    # site « officiel » : l'URL donnée par l'utilisateur l'est toujours ; sinon son domaine doit parler de l'entité
     web = [s for s in ev.sources if s.kind == SourceKind.website
-           and (cat not in ("person", "brand") or about_entity(re.sub(r"[-.]", " ", urlparse(s.url or "").hostname or ""), name))]
+           and ((user_host and _host(s.url) == user_host) or cat not in ("person", "brand")
+                or about_entity(re.sub(r"[-.]", " ", _host(s.url)), name))]
+    official_hosts = {h for h in [user_host, *(_host(s.url) for s in web)] if h}
     imgs = [a for a in ev.images if _good_image(a, name)]
     out = [Section(id="home", title="Accueil", type=SectionType.home, icon="home",
                    items=[ContentItem(title=analysis.app_name, body=analysis.profile.summary,
                                       image_url=imgs[0].url if imgs else None, source_url=inp.url)],
                    why="Point d'entrée de l'app")]
-    if web:
-        about = next((s for s in web if re.search(r"propos|histoire|qui|about|presentation", (s.url or "") + s.title, re.I)), web[0])
+    used: set[str] = set()
+    pages = [s for s in web if not LISTING_RE.search(s.url or "")]
+    if pages:
+        about = next((s for s in pages if re.search(r"propos|histoire|qui sommes|about|presentation|concept", _page_key(s))), pages[0])
+        used.add(about.url)
         out.append(Section(id="about", title="À propos", type=SectionType.custom_page, icon="info",
-                           items=[ContentItem(title=about.title or "Qui sommes-nous", body=_first_sentences(about.text, 6, 1500),
-                                              source_url=about.url)], why="Présenter l'activité"))
-        news = [s for s in web if re.search(r"actu|news|blog|article", s.url or "", re.I)]
+                           items=[ContentItem(title=about.title or "Qui sommes-nous", body=_first_sentences(about.text, 6, 1500)
+                                              or clean_md(about.text)[:1500], source_url=about.url)], why="Présenter l'activité"))
+    # sections métier propres à la catégorie, remplies avec la page correspondante du site
+    for sid, title, icon, typ, pattern, why in TEMPLATES.get(cat, []):
+        page = next((s for s in pages if s.url not in used and re.search(pattern, _page_key(s))), None)
+        if page:
+            used.add(page.url)
+            out.append(Section(id=sid, title=title, type=SectionType(typ), icon=icon,
+                               items=[ContentItem(title=title, body=clean_md(page.text)[:2500], source_url=page.url)], why=why))
+        elif sid == "hours" and ev.contact.get("hours"):
+            out.append(Section(id=sid, title=title, type=SectionType.custom_page, icon=icon,
+                               items=[ContentItem(title=title, body=ev.contact["hours"], source_url=inp.url)], why=why))
+    if pages:
+        # actualités : uniquement des articles (pas les pages de liste /blog/page/2)
+        news = [s for s in pages if s.url not in used and s.url != inp.url
+                and re.search(r"actu|news|blog|article|\d{4}/\d{2}/", s.url or "", re.I)]
         if news:
             out.append(Section(id="news", title="Actualités", type=SectionType.article, icon="newspaper",
                                items=[ContentItem(title=s.title, summary=_first_sentences(s.text, 2), body=_first_sentences(s.text, 8, 2000),
                                                   source_url=s.url) for s in news[:5]], why="Fidéliser"))
-    if not web:  # pas de site officiel : une présentation tirée des sources qui parlent de l'entité
+    if not pages:  # pas de site officiel : une présentation tirée des sources qui parlent de l'entité
         bio = next((s for s in ev.sources if s.kind in (SourceKind.search, SourceKind.article)
                     and re.search(r"biograph|portrait|qui est|histoire|à propos", s.title + s.text[:200], re.I)
-                    and about_entity(s.title + s.text[:300], name)), None)
+                    and about_entity(s.title + s.text[:300], name, strict=True)), None)
         if bio:
             out.append(Section(id="about", title="Biographie" if cat == "person" else "À propos", type=SectionType.custom_page,
                                icon="info", items=[ContentItem(title=name, body=clean_md(bio.text)[:1500], source_url=bio.url)],
                                why="Présenter l'entité"))
-    # agenda : titres qui annoncent un événement daté (concert, salon, match...)
+    # agenda / presse : sources externes qui parlent bien de CETTE entité
+    city_toks = name_tokens(inp.city or "") if cat not in ("person", "brand") else []
     events, news = [], []
     for s in ev.sources:
-        if s.kind not in (SourceKind.search, SourceKind.article) or not about_entity(s.title, name):
+        if s.kind not in (SourceKind.search, SourceKind.article) or not about_entity(s.title, name, strict=True):
             continue
+        h = _host(s.url)
+        if h in official_hosts or any(d in (s.url or "") for d in DIRECTORY_HOSTS + SOCIAL):
+            continue  # notre propre site, un annuaire ou un réseau social : pas de la presse
+        if city_toks and not any(t in _ascii(s.title + " " + (s.url or "") + " " + s.text[:600]) for t in city_toks):
+            continue  # une autre agence / un autre club du même réseau
         if re.search(r"[^\x00-\u024F\u2000-\u206F\u20AC«»’“”–—…]", s.title):  # titres hors alphabet latin
             continue
         m = DATE_IN_TITLE.search(s.title)
@@ -181,14 +268,29 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
         out.append(Section(id="press", title="Actualités" if cat in ("person", "brand", "media") else "On parle de nous",
                            type=SectionType.article, icon="megaphone", items=news[:8], why="Suivre l'actualité"))
     if len(imgs) >= 2:
+        items, seen_t = [], {}
+        for a in imgs[:12]:
+            t = a.alt if a.alt and not a.alt.startswith("og:") else ""
+            t = t or next((s.title for s in web if s.url == a.source_url and s.title), "") or name
+            seen_t[t] = seen_t.get(t, 0) + 1
+            items.append(ContentItem(title=t if seen_t[t] == 1 else f"{t} ({seen_t[t]})", image_url=a.url, source_url=a.source_url))
         out.append(Section(id="gallery", title="Galerie", type=SectionType.gallery, icon="image",
-                           items=[ContentItem(title=(a.alt if a.alt and not a.alt.startswith("og:") else name),
-                                              image_url=a.url, source_url=a.source_url)
-                                  for i, a in enumerate(imgs[:12])], why="Montrer le lieu et les produits"))
+                           items=items, why="Montrer le lieu et les produits"))
+    # vidéos : le nom complet doit figurer dans le titre (pas un homonyme)
+    vids, seen_v = [], set()
+    for s in ev.sources:
+        m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/)([\w-]{6,})", s.url or "")
+        if m and about_entity(s.title, name, strict=True) and m.group(1) not in seen_v:
+            seen_v.add(m.group(1))
+            vids.append(ContentItem(title=re.sub(r"\s*[-|]\s*YouTube$", "", s.title), link=s.url, source_url=s.url,
+                                    image_url=f"https://img.youtube.com/vi/{m.group(1)}/hqdefault.jpg"))
+    if vids:
+        out.append(Section(id="videos", title="Clips" if cat == "person" else "Vidéos", type=SectionType.video,
+                           icon="play", items=vids[:8], why="Voir et écouter"))
     od = next((s for s in ev.sources if s.kind == SourceKind.open_data), None)
     addr = ev.contact.get("address")
     # pas de carte pour une personne (l'adresse trouvée serait celle d'une société homonyme)
-    if addr and analysis.category_key not in ("person", "brand"):
+    if addr and cat not in ("person", "brand"):
         out.append(Section(id="map", title="Nous trouver", type=SectionType.maps, icon="map-pin",
                            items=[ContentItem(title=inp.name, address=addr,
                                               lat=(od.data.get("lat") and float(od.data["lat"])) if od else None,
@@ -198,17 +300,6 @@ def sections(inp: BusinessInput, ev: Evidence, analysis: "Analysis") -> list[Sec
         body = "\n".join(f"**{k}**: {v}" for k, v in ev.contact.items())
         out.append(Section(id="contact", title="Contact", type=SectionType.contact, icon="phone",
                            items=[ContentItem(title="Contact", body=body)], why="Joindre l'entreprise"))
-    # vidéos : clips / vidéos YouTube qui citent l'entité (lecteur intégré dans l'app)
-    vids, seen_v = [], set()
-    for s in ev.sources:
-        m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/)([\w-]{6,})", s.url or "")
-        if m and about_entity(s.title, name) and m.group(1) not in seen_v:
-            seen_v.add(m.group(1))
-            vids.append(ContentItem(title=re.sub(r"\s*[-|]\s*YouTube$", "", s.title), link=s.url, source_url=s.url,
-                                    image_url=f"https://img.youtube.com/vi/{m.group(1)}/hqdefault.jpg"))
-    if vids:
-        out.append(Section(id="videos", title="Clips" if cat == "person" else "Vidéos", type=SectionType.video,
-                           icon="play", items=vids[:8], why="Voir et écouter"))
     if ev.socials:
         out.append(Section(id="social", title="Réseaux", type=SectionType.social, icon="share",
                            items=[ContentItem(title=k.capitalize(), link=v) for k, v in ev.socials.items()],

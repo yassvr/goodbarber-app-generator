@@ -57,6 +57,7 @@ ENTITY = [
                 "athlète", "musicien", "humoriste", "personnalité", "élu", "député")),
     ("municipality", ("municipality", "mairie", "commune", "municipal", "collectivité", "ville de")),
     ("association", ("association", "assoc", "club", "ong", "non_profit", "bénévol", "fédération")),
+    ("sport", ("sport", "salle de sport", "fitness", "musculation", "crossfit", "coach", "gym")),
     ("brand", ("brand", "marque", "e-shop", "boutique en ligne", "créateur", "label")),
     ("hospitality", ("restau", "café", "cafe", "bar", "brasserie", "pizzeria", "hôtel", "hotel", "camping", "gîte")),
     ("shop", ("shop", "boutique", "magasin", "commerce", "épicerie", "artisan")),
@@ -67,6 +68,7 @@ ENTITY = [
 CTA = {
     "person": ("Me suivre", ("social", "videos", "events", "url", "contact")),
     "municipality": ("Contacter la mairie", ("phone", "contact", "url")),
+    "sport": ("Essai gratuit", ("url", "contact", "phone")),
     "association": ("Nous rejoindre", ("url", "contact", "phone")),
     "brand": ("Découvrir", ("url", "social", "contact")),
     "hospitality": ("Réserver", ("phone", "url", "map")),
@@ -811,7 +813,7 @@ class McpPublisher:
                    "videos": {"page": videos_page} if videos_page else None}
         cta_link = next((targets[k] for k in prefs if targets.get(k)), None) or next(
             (v for v in targets.values() if v), None)
-        if cta_link and "phone" in cta_link and kind not in ("hospitality", "municipality"):
+        if cta_link and "phone" in cta_link and kind not in ("hospitality", "municipality", "sport"):
             cta_label = "Appeler"
         elif cta_link and "page" in cta_link and cta_link["page"] == contact_page and kind == "person":
             cta_label = "Me contacter"

@@ -1,6 +1,6 @@
 """Étapes 3+4 : comprendre l'entreprise, puis concevoir l'app (sections + contenu).
 
-Utilise le LLM quand ANTHROPIC_API_KEY est défini, sinon une solution de secours
+Utilise le LLM quand ANTHROPIC_API_KEY ou GOOGLE_API_KEY est défini, sinon une solution de secours
 heuristique, pour que le pipeline tourne toujours de bout en bout.
 Responsable : rôle B (analyse IA + contenu).
 """
@@ -21,7 +21,7 @@ SYSTEM = (
     "d'une source, marque l'élément generated=true. Réponds en français."
 )
 
-CATEGORIES = "restaurant, cafe, hotel, tourism, shop, association, sport, media, culture, health, default"
+CATEGORIES = "restaurant, cafe, hotel, tourism, shop, association, sport, media, culture, health, person, brand, municipality, default"
 
 
 def evidence_digest(inp: BusinessInput, ev: Evidence, max_chars: int = 30000) -> str:
@@ -86,6 +86,11 @@ def design_sections(inp: BusinessInput, ev: Evidence, analysis: Analysis, identi
           "et des items de contenu réels tirés des sources (texte réécrit proprement, image_url choisie dans la liste, "
           "source_url). Section maps: adresse et coordonnées si connues. Section contact: téléphone/email/horaires. "
           "Au moins 3 items pour les sections article/gallery/catalog quand les sources le permettent. "
-          "Ne pas inventer d'événements ni de prix."
+          "Ne pas inventer d'événements ni de prix. "
+          "Le site fourni par l'utilisateur est le site officiel. Les vidéos et articles doivent citer le nom complet "
+          "(pas un homonyme), et pour une entreprise locale concerner la bonne ville. Pas de pages de liste (/page/2)."
+        + (f"\nRubriques attendues pour ce type d'activité (si une page source existe) : "
+           + ", ".join(t[1] for t in fallback.TEMPLATES.get(analysis.category_key, [])) + "."
+           if fallback.TEMPLATES.get(analysis.category_key) else "")
     )
     return llm.structured(SectionsPlan, SYSTEM, prompt, max_tokens=12000).sections

@@ -35,7 +35,12 @@ PRIORITY_WORDS = [
     "menu", "carte", "tarif", "prix", "services", "prestations", "produits", "boutique",
     "actualite", "actu", "news", "blog", "agenda", "evenement", "events", "programme",
     "galerie", "gallery", "photos",
+    # pages métier (salle de sport, club, restaurant, association...)
+    "abonnement", "planning", "cours", "coach", "activites", "seances", "essai", "reservation", "reserver",
+    "adhesion", "adherer", "inscription", "equipe", "chambres", "soins", "itineraire",
 ]
+# pages de liste (pagination, catégories, tags) : jamais des contenus à publier
+LISTING_RE = re.compile(r"/page/\d+|[?&]page=|/(category|categorie|tag|tags|author|auteur)/|/feed/?$", re.I)
 HEX_RE = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
 PHONE_RE = re.compile(r"(?:\+33\s?|0)[1-9](?:[\s.-]?\d{2}){4}")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -157,7 +162,7 @@ def parse_page(url: str, html: str, ev: Evidence) -> tuple[Source, list[str]]:
         if href.startswith("http") and _same_site(href, url):
             label = (a.get_text(" ", strip=True) + " " + href).lower()
             score = sum(w in label for w in PRIORITY_WORDS)
-            if score:
+            if score and not LISTING_RE.search(href):
                 internal.append((score, href))
         if href.startswith("tel:") and "phone" not in ev.contact:
             ev.contact["phone"] = href[4:]
@@ -212,6 +217,8 @@ def crawl(url: str, ev: Evidence, max_pages: int = config.MAX_PAGES, log=lambda 
         url = "https://" + url
     seen: set[str] = set()
     queue = [url]
+    # réseau / chaîne : si on part d'une page précise (…/salle-de-sport/corte/), on privilégie ses sous-pages
+    branch = urlparse(url).path.rstrip("/")
     with _client() as client:
         while queue and len(seen) < max_pages:
             u = queue.pop(0)
@@ -228,6 +235,8 @@ def crawl(url: str, ev: Evidence, max_pages: int = config.MAX_PAGES, log=lambda 
             for l in links:
                 if l not in seen and l not in queue:
                     queue.append(l)
+            if len(branch) > 1:
+                queue.sort(key=lambda l: not urlparse(l).path.startswith(branch))
     # dédoublonne les images
     uniq, seen_img = [], set()
     for a in ev.images:

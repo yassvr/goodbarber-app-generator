@@ -12,6 +12,10 @@ RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "claude-sonnet-5-5")
+# Gemini (Google AI Studio) : utilisé si ANTHROPIC_API_KEY est vide, ou si LLM_PROVIDER=gemini
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "") or os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")  # anthropic | gemini | vide = automatique
 
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "")
@@ -42,4 +46,4 @@ GOODBARBER_MAX_ITEMS = int(os.getenv("GOODBARBER_MAX_ITEMS", "12"))
 
 HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "15"))
 USER_AGENT = "Mozilla/5.0 (compatible; AppGenBot/0.1; hackathon prototype)"
-MAX_PAGES = int(os.getenv("MAX_PAGES", "8"))
+MAX_PAGES = int(os.getenv("MAX_PAGES", "12"))
