@@ -1002,15 +1002,17 @@ class McpPublisher:
                     await self.call("content_change", {"type": "map", "content_id": cid, "address": args["address"],
                                                        "latitude": args["latitude"], "longitude": args["longitude"]},
                                     f"lieu {it.title[:40]} : adresse")
-                    ok2, cur = await self.gb.call("content_get", {**self.app, "type": "map", "content_id": cid,
-                                                                  "with_blocks": True})
-                    has_photo = ok2 and any(d.get("kind") == "photo" or d.get("type") == "photo" for d in walk(cur))
-                    photo = [b for b in blocks if b["kind"] == "photo"]
-                    if photo and not has_photo:
-                        await self.call("content_add", {"type": "map", "content_id": cid, "blocks": photo,
-                                                        "insert_at": 1}, f"lieu {it.title[:40]} : photo")
                 else:
                     self.step(f"{ctype} {it.title[:40]}", True, "existe déjà")
+                # contenu repris d'un run précédent sans photo : on lui ajoute la photo (et donc la vignette)
+                photo = [b for b in blocks if b["kind"] == "photo"]
+                if cid and photo and ctype != "video":
+                    ok2, cur = await self.gb.call("content_get", {**self.app, "type": ctype, "content_id": cid,
+                                                                  "with_blocks": True})
+                    has_photo = ok2 and any(d.get("kind") == "photo" or d.get("type") == "photo" for d in walk(cur))
+                    if ok2 and not has_photo:
+                        await self.call("content_add", {"type": ctype, "content_id": cid, "blocks": photo,
+                                                        "insert_at": 1}, f"{ctype} {it.title[:40]} : photo ajoutée")
                 continue
             ok, _ = await self.call("content_add", args,
                                     f"{ctype} {it.title[:40]} ({'généré' if it.generated else 'collecté'})")
