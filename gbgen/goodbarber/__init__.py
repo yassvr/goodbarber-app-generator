@@ -108,6 +108,16 @@ class DryRunAdapter:
         return Result(mode=self.mode, files=files, steps=[{"step": "export", "ok": True, "detail": str(d)}])
 
 
+def _all_messages(e: BaseException) -> str:
+    """Texte de toutes les erreurs imbriquées (les groupes d'exceptions d'anyio cachent la vraie cause)."""
+    out = [str(e)]
+    for sub in getattr(e, "exceptions", []) or []:
+        out.append(_all_messages(sub))
+    if e.__cause__:
+        out.append(_all_messages(e.__cause__))
+    return " | ".join(out)
+
+
 class McpAdapter(DryRunAdapter):
     mode = "mcp"
 
@@ -117,9 +127,13 @@ class McpAdapter(DryRunAdapter):
         res = super().publish(plan, log)  # garde toujours l'export local en secours
         try:
             out = mcp_adapter.publish(plan, log)
-        except Exception as e:  # MCP injoignable, jeton expiré... : on reste sur l'export local
-            log(f"  ❌ MCP GoodBarber : {type(e).__name__}: {e} (export local conservé)")
-            res["steps"].append({"step": "mcp", "ok": False, "detail": f"{type(e).__name__}: {e}"[:500]})
+        except BaseException as e:  # MCP injoignable, jeton expiré... : on reste sur l'export local
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
+            from .mcp_client import LOGIN_HINT
+            msg = LOGIN_HINT if LOGIN_HINT in _all_messages(e) else f"{type(e).__name__}: {e}"
+            log(f"  ❌ {msg} (export local conservé, l'app GoodBarber n'est pas modifiée)")
+            res["steps"].append({"step": "mcp", "ok": False, "detail": msg[:500]})
             return res
         res["steps"] += out["steps"]
         res.update(mode=self.mode, stats=out["stats"], preview_url=out["preview_url"], app=out["app"])

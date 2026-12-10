@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import time
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -64,6 +65,7 @@ class FileTokenStorage:
     async def set_tokens(self, tokens) -> None:
         d = self._read()
         d["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
+        d["obtained_at"] = time.time()  # pour savoir quand le jeton expire (expires_in est relatif)
         self._write(d)
 
     async def get_client_info(self):
@@ -119,6 +121,56 @@ class _CallbackServer:
             pass
 
 
+# Seul « python gb_mcp.py login » ouvre le navigateur. Ailleurs (API web, pipeline), une connexion
+# expirée échoue tout de suite avec un message clair au lieu d'attendre une page que personne ne voit.
+INTERACTIVE = False
+LOGIN_HINT = "Connexion GoodBarber expirée : lance python gb_mcp.py login"
+
+
+async def _token_endpoint(client) -> str:
+    """Point d'émission des jetons, lu dans les métadonnées OAuth du serveur."""
+    from urllib.parse import urlparse as _up
+    u = _up(config.GOODBARBER_MCP_URL)
+    base = f"{u.scheme}://{u.netloc}"
+    try:
+        r = await client.get(f"{base}/.well-known/oauth-protected-resource{u.path}")
+        auth = r.json()["authorization_servers"][0].rstrip("/")
+        au = _up(auth)
+        r = await client.get(f"{au.scheme}://{au.netloc}/.well-known/oauth-authorization-server{au.path}")
+        return r.json()["token_endpoint"]
+    except Exception:
+        return f"{base}/v2/token"
+
+
+async def refresh_if_needed(log=lambda *_: None) -> None:
+    """Le SDK ne connaît pas l'âge d'un jeton relu sur disque : il l'envoie même expiré, reçoit 401 et
+    relance une connexion complète. On rafraîchit donc nous-mêmes un jeton expiré (ou presque) avant."""
+    import httpx
+    path = token_file()
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    tok, client = d.get("tokens") or {}, d.get("client") or {}
+    exp = tok.get("expires_in")
+    age = time.time() - float(d.get("obtained_at") or path.stat().st_mtime)
+    if not tok.get("access_token") or (exp and age < float(exp) - 120) or (not exp and age < 3000):
+        return
+    if not tok.get("refresh_token") or not client.get("client_id"):
+        raise RuntimeError(LOGIN_HINT)
+    async with httpx.AsyncClient(timeout=20) as c:
+        url = await _token_endpoint(c)
+        r = await c.post(url, data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
+                                    "client_id": client["client_id"], "resource": config.GOODBARBER_MCP_URL})
+    if r.status_code != 200:
+        raise RuntimeError(f"{LOGIN_HINT} (rafraîchissement refusé : HTTP {r.status_code})")
+    new = r.json()
+    new.setdefault("refresh_token", tok["refresh_token"])
+    d["tokens"], d["obtained_at"] = new, time.time()
+    path.write_text(json.dumps(d, indent=2), encoding="utf-8")
+    log("  jeton GoodBarber rafraîchi")
+
+
 def _redirect_uri() -> str:
     return f"http://127.0.0.1:{config.GOODBARBER_OAUTH_PORT}/callback"
 
@@ -130,6 +182,8 @@ def _make_auth(log):
     cb = _CallbackServer(config.GOODBARBER_OAUTH_PORT)
 
     async def redirect_handler(url: str) -> None:
+        if not INTERACTIVE:
+            raise RuntimeError(LOGIN_HINT)
         cb.start()
         log("  OAuth : ouvrez cette page, collez la clé Public API de l'app et validez :")
         log(f"  {url}")
@@ -223,6 +277,8 @@ class GoodBarberMCP:
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import create_mcp_http_client
 
+        if not INTERACTIVE:
+            await refresh_if_needed(self.log)
         self._stack = AsyncExitStack()
         http = await self._stack.enter_async_context(create_mcp_http_client(auth=_make_auth(self.log)))
         self.client = await self._stack.enter_async_context(
