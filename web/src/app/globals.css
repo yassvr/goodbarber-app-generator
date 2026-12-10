@@ -1,18 +1,82 @@
 @import "tailwindcss";
 
+/* Palette « Méditerranée » : nuit marine, sable, maquis, cédrat */
+@theme {
+  --color-ink: #0b1d22;
+  --color-sea: #0f3b44;
+  --color-sand: #f3eee4;
+  --color-maquis: #2f6b4f;
+  --color-cedrat: #f2b635;
+}
+
 body {
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-display {
+  font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
 }
 
 .input {
   width: 100%;
   border-radius: 0.75rem;
-  border: 1px solid #cbd5e1;
-  padding: 0.5rem 0.75rem;
+  border: 1px solid #d8d0c2;
+  padding: 0.55rem 0.8rem;
   font-size: 0.875rem;
   background: white;
 }
 .input:focus {
-  outline: 2px solid #6366f1;
+  outline: 2px solid #2f6b4f;
   border-color: transparent;
+}
+
+/* champs sur fond sombre */
+.input-dark {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 0.55rem 0.8rem;
+  font-size: 0.875rem;
+  background: rgba(255, 255, 255, 0.06);
+  color: white;
+}
+.input-dark::placeholder {
+  color: rgba(255, 255, 255, 0.35);
+}
+.input-dark:focus {
+  outline: 2px solid #f2b635;
+  border-color: transparent;
+}
+
+/* fond du bandeau : courbes de niveau façon carte topographique */
+.topo {
+  background-color: #0b1d22;
+  background-image:
+    radial-gradient(circle at 85% 20%, rgba(242, 182, 53, 0.16), transparent 40%),
+    radial-gradient(circle at 10% 90%, rgba(47, 107, 79, 0.45), transparent 45%),
+    repeating-radial-gradient(circle at 78% 30%, transparent 0 22px, rgba(255, 255, 255, 0.045) 22px 23px);
+}
+
+/* balayage du radar */
+@keyframes sweep {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.radar-sweep {
+  background: conic-gradient(from 0deg, rgba(242, 182, 53, 0.35), transparent 25%);
+  animation: sweep 3s linear infinite;
+}
+@keyframes ping-in {
+  from {
+    transform: scale(0);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.dot-in {
+  animation: ping-in 0.4s ease-out both;
 }

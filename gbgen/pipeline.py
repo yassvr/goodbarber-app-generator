@@ -46,6 +46,8 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
             log("❌ Aucune source trouvée : vérifiez le nom, ajoutez l'URL du site ou une référence, puis relancez.")
             raise RuntimeError("Aucune source trouvée")
         cache.save(rid, "evidence", ev.model_dump())
+        for x in [x for x in ev.sources if x.url and x.kind != SourceKind.user][:30]:
+            log(f"  ◦ [{x.kind.value}] {x.url}")  # alimente le radar des sources de l'interface
     kinds = {}
     for s in ev.sources:
         kinds[s.kind.value] = kinds.get(s.kind.value, 0) + 1

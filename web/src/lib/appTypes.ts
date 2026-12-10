@@ -123,3 +123,27 @@ export const APP_TYPES: AppTypeDef[] = [
     fields: [city(), site()],
   },
 ];
+
+// Indices pour deviner le type à partir de ce que l'utilisateur tape (nom, domaine, compte).
+const HINTS: [string, RegExp][] = [
+  ["municipality", /mairie|commune|ville[- ]de|collectivit|communaut[ée] de communes|cdc|agglo/i],
+  ["event", /festival|fest\b|nuits?\b|on the rocks|salon\b|foire|rencontres|concert/i],
+  ["association", /\basso|association|helloasso|amicale|comit[ée]|f[ée]d[ée]ration/i],
+  ["sport", /fitness|gym|salle de sport|crossfit|sport|club|yoga|pilates|muscu|basic.?fit|keep.?cool/i],
+  ["hotel", /h[oô]tel|camping|g[iî]te|r[ée]sidence|chambres? d'h[oô]tes|airbnb|booking\.com/i],
+  ["restaurant", /restau|pizz|brasserie|bistro|caf[ée]|\bbar\b|trattoria|snack|boulangerie|p[aâ]tisserie|tripadvisor/i],
+  ["tourism", /croisi|excursion|kayak|plong[ée]e|randonn|tour\b|visite|location de bateau|getyourguide/i],
+  ["health", /kin[ée]|cabinet|dentist|ost[ée]o|m[ée]decin|pharmacie|institut|spa\b|doctolib|planity/i],
+  ["shop", /boutique|shop|store|[ée]picerie|magasin|librairie|fleuriste|cave\b/i],
+  ["person", /spotify|deezer|youtube\.com\/@|chanteu|artiste|official|officiel/i],
+];
+
+/** Type le plus probable d'après le texte saisi ; "auto" si rien ne ressort. */
+export function guessType(text: string): string {
+  const t = text.trim();
+  if (!t) return "auto";
+  const hit = HINTS.find(([, re]) => re.test(t));
+  if (hit) return hit[0];
+  if (/^@/.test(t) || /instagram\.com|tiktok\.com/i.test(t)) return "person";
+  return "auto";
+}
