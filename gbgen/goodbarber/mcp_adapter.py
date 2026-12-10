@@ -140,6 +140,42 @@ def parse_date(s: str | None) -> tuple[datetime | None, bool]:
     return None, False
 
 
+def luminance(hex_color: str) -> float:
+    h = (hex_color or "#000000").lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    try:
+        r, g, b = (int(h[k:k + 2], 16) / 255 for k in (0, 2, 4))
+    except ValueError:
+        return 0.0
+    f = lambda c: c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4  # noqa: E731
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+
+def on_color(bg: str) -> str:
+    """Couleur de texte lisible sur ce fond (blanc sur foncé, quasi noir sur clair)."""
+    return "#FFFFFF" if luminance(bg) < 0.4 else "#111111"
+
+
+def geocode(query: str) -> tuple[float, float, str] | None:
+    """Coordonnées d'un lieu par OpenStreetMap (Nominatim). None si introuvable."""
+    import httpx
+    try:
+        r = httpx.get("https://nominatim.openstreetmap.org/search",
+                      params={"q": query, "format": "json", "limit": 1, "countrycodes": "fr"},
+                      headers={"User-Agent": config.USER_AGENT}, timeout=10)
+        js = r.json()
+        if js:
+            return float(js[0]["lat"]), float(js[0]["lon"]), js[0].get("display_name", "")
+    except Exception:
+        pass
+    return None
+
+
+OTHER_PLACE = re.compile(r"\([^)]{3,40}\)\s*$")
+BOILERPLATE = re.compile(r"(read more|lire la suite|get your own copy|now part of|arrivalguides|pdf guide)", re.I)
+
+
 def is_public_url(u: str | None) -> bool:
     if not u:
         return False
@@ -161,8 +197,18 @@ def provenance_html(it: ContentItem) -> str:
     return ""
 
 
+def clean_text(b: str) -> str:
+    m = re.search(r"read more|lire la suite", b, re.I)
+    if m:
+        b = b[:m.start()]
+    sentences = re.split(r"(?<=[.!?])\s+", b)
+    return " ".join(x for x in sentences if not BOILERPLATE.search(x)).strip()
+
+
 def body_html(it: ContentItem) -> str:
     b = (it.body or it.summary or "").strip()
+    if b and "<" not in b:
+        b = clean_text(b)
     if b and "<" not in b:  # texte brut -> paragraphes
         b = "".join(f"<p>{html.escape(p.strip())}</p>" for p in re.split(r"\n\s*\n", b) if p.strip())
     return b + provenance_html(it)
@@ -199,7 +245,8 @@ class McpPublisher:
         self.steps: list[dict] = []
         self.stats = {"collected": 0, "generated": 0, "skipped": 0}
         self.preview_url: str | None = None
-        self.ours: set[str] = set()  # noms (normalisés) des pages créées ou reprises par ce run
+        self.ours: set[str] = set()
+        self.used_ids: set[str] = set()  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
     def step(self, name: str, ok: bool, detail: Any = "") -> None:
         d = detail if isinstance(detail, str) else str(detail)
@@ -275,22 +322,25 @@ class McpPublisher:
         # Couleurs : on lit les adresses modifiables de la palette, puis on les associe par mots-clés
         ok, pal = await self.gb.call("myapp_get_app", {**self.app, "target": {"scope": "app", "part": "palette"},
                                                         "intent": "colors"})
-        want = [(("primary", "main", "princip", "brand", "theme"), i.primary),
-                (("secondary", "second"), i.secondary), (("accent", "highlight"), i.accent),
-                (("background", "fond", "bg"), i.background), (("text", "texte", "font", "content"), i.text)]
+        pc, ac, sc = i.primary, i.accent, i.secondary
+        on_p = on_color(pc)
+        # Palette GoodBarber (items lus sur une vraie app) -> rôle de nos couleurs, texte toujours contrasté
+        mapping = {
+            "header.background": pc, "header.title": on_p,
+            "main.color_1": pc, "main.color_2": ac, "main.color_3": sc, "main.color_4": pc,
+            "app.background": i.background,
+            "menu.background": "#FFFFFF", "menu.enabled": pc, "menu.disabled": "#9AA5AB",
+            "buttons.level1_background": pc, "buttons.level1_text": on_p,
+            "buttons.level2_background": "#FFFFFF", "buttons.level2_text": pc, "buttons.level3_text": pc,
+            "button.background": pc, "button.text": on_p,
+        }
         changes = []
         for d in walk(pal) if ok else []:
             item = d.get("item")
             if not item or d.get("intent") not in (None, "colors"):
                 continue
-            label = norm(f"{item} {d.get('label', '')}")
-            for keys, color in want:
-                if any(k in label for k in keys):
-                    ch = {"intent": "colors", "item": str(item), "value": color}
-                    if d.get("detail") or "color" in str(d.get("details", "")):
-                        ch["detail"] = "color"
-                    changes.append(ch)
-                    break
+            if str(item) in mapping:
+                changes.append({"intent": "colors", "item": str(item), "detail": "color", "value": mapping[str(item)]})
         if changes:
             await self.change_batch({"scope": "app", "part": "palette"}, changes, "couleurs")
         else:
@@ -347,12 +397,14 @@ class McpPublisher:
         self.ours.add(norm(name))
         if norm(name) in existing:
             self.step(f"page {name}", True, "existe déjà")
+            self.used_ids.add(str(existing[norm(name)].get("id")))
             return existing[norm(name)]
         ok, data = await self.call("myapp_add", {"add": {"kind": "page", "type": ptype, "name": name,
                                                           "where": {"in_menu": True}}}, f"page {name} ({ptype})")
         if not ok:
             return None
         page = {"name": name, "id": find_id(data, ("page_id", "id")), "type": ptype}
+        self.used_ids.add(str(page["id"]))
         existing[norm(name)] = page
         return page
 
@@ -391,9 +443,17 @@ class McpPublisher:
             for it in items:
                 if is_public_url(it.image_url):
                     blocks.append({"kind": "photo", "image": it.image_url})
-                blocks.append({"kind": "text", "text": f"<h2>{html.escape(it.title)}</h2>{body_html(it)}"})
+                title = self.plan.app_name if ("|" in it.title or len(it.title) > 60) else it.title
+                blocks.append({"kind": "text", "text": f"<h2>{html.escape(title)}</h2>{body_html(it)}"})
                 self.count(it)
             if pid:
+                # on remplace le contenu laissé par un run précédent au lieu de l'empiler
+                ok, cur = await self.gb.call("content_get", {**self.app, "type": "page", "content_id": pid,
+                                                             "with_blocks": True})
+                old = [as_int(d.get("block_id") or d.get("id")) for d in walk(cur) if d.get("block_id")] if ok else []
+                for bid in [b for b in old if b]:
+                    await self.call("content_remove", {"type": "page", "content_id": pid, "block_id": bid},
+                                    f"ancien bloc {bid}", quiet_ok=True)
                 for k in range(0, len(blocks), 10):
                     await self.call("content_add", {"type": "page", "content_id": pid, "blocks": blocks[k:k + 10]},
                                     f"page {s.title} : blocs {k + 1}-{min(k + 10, len(blocks))}")
@@ -405,8 +465,16 @@ class McpPublisher:
             return
         cats, sid = await self.ensure_categories(ctype, page["name"])
         if ctype == "photo":
-            photos = [{"image": it.image_url, "title": it.title[:250],
-                       "description": (it.summary or "")[:500]} for it in items if is_public_url(it.image_url)]
+            name = norm(self.plan.app_name)
+            good = [it for it in items if is_public_url(it.image_url) and not BOILERPLATE.search(it.title)
+                    and not (OTHER_PLACE.search(it.title) and name not in norm(it.title))]
+            photos, seen_img = [], set()
+            for it in good:
+                if it.image_url in seen_img:
+                    continue
+                seen_img.add(it.image_url)
+                t = "" if it.title.startswith("og:") else it.title[:250]
+                photos.append({"image": it.image_url, "title": t or self.plan.app_name, "description": (it.summary or "")[:500]})
             if not sid:
                 self.step(f"galerie {s.title}", False, "section photo introuvable")
                 return
@@ -438,6 +506,16 @@ class McpPublisher:
                 if it.link:
                     args["event_url"] = it.link
             elif ctype == "map":
+                city = norm(self.plan.input.city or "")
+                if city and city not in norm(it.address or ""):
+                    g = geocode(f"{self.plan.app_name}, {self.plan.input.city}") or geocode(self.plan.input.city)
+                    if g:
+                        it.lat, it.lng = g[0], g[1]
+                        parts = [x.strip() for x in g[2].split(",")]
+                        it.address = ", ".join(parts[1:4]) if len(parts) > 3 else g[2]
+                        self.step("géocodage", True, f"{it.address} ({it.lat:.4f}, {it.lng:.4f})")
+                if not is_public_url(it.image_url):
+                    it.image_url = self.hero_image()
                 if it.lat is None or it.lng is None:  # GoodBarber interdit d'inventer des coordonnées
                     self.stats["skipped"] += 1
                     self.step(f"lieu {it.title[:40]}", False, "coordonnées manquantes, ignoré")
@@ -462,8 +540,22 @@ class McpPublisher:
             # pas de doublon si on relance : on cherche le titre avant d'ajouter
             ok, found = await self.gb.call("content_get", {**self.app, "type": ctype, "search": [it.title[:80]],
                                                            "per_page": 5})
-            if ok and any(norm(d.get("title", "")) == norm(it.title[:250]) for d in walk(found)):
-                self.step(f"{ctype} {it.title[:40]}", True, "existe déjà")
+            same = [d for d in walk(found) if norm(d.get("title", "")) == norm(it.title[:250])] if ok else []
+            if same:
+                cid = as_int(same[0].get("id") or same[0].get("content_id"))
+                if ctype == "map" and cid:
+                    await self.call("content_change", {"type": "map", "content_id": cid, "address": args["address"],
+                                                       "latitude": args["latitude"], "longitude": args["longitude"]},
+                                    f"lieu {it.title[:40]} : adresse")
+                    ok2, cur = await self.gb.call("content_get", {**self.app, "type": "map", "content_id": cid,
+                                                                  "with_blocks": True})
+                    has_photo = ok2 and any(d.get("kind") == "photo" or d.get("type") == "photo" for d in walk(cur))
+                    photo = [b for b in blocks if b["kind"] == "photo"]
+                    if photo and not has_photo:
+                        await self.call("content_add", {"type": "map", "content_id": cid, "blocks": photo,
+                                                        "insert_at": 1}, f"lieu {it.title[:40]} : photo")
+                else:
+                    self.step(f"{ctype} {it.title[:40]}", True, "existe déjà")
                 continue
             ok, _ = await self.call("content_add", args,
                                     f"{ctype} {it.title[:40]} ({'généré' if it.generated else 'collecté'})")
@@ -506,6 +598,10 @@ class McpPublisher:
             if not name or not pid:
                 continue
             if name in self.ours:
+                if self.used_ids and str(pid) not in self.used_ids:  # doublon d'un run précédent
+                    if p.get("published", True):
+                        await self.set_visible({"scope": "page", "page": str(pid)}, f"doublon {p.get('name')}")
+                    continue
                 mine.append(p)
                 continue
             if ptype in keep_types or any(k in name for k in keep_names) or p.get("published") is False \
@@ -516,7 +612,7 @@ class McpPublisher:
         blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]]
         our_ids = {str(p.get("id")) for p in mine}
         for b in blocks:
-            if isinstance(b, dict) and b.get("type") not in ("legal", "copyright", "login_button") \
+            if isinstance(b, dict) and b.get("type") not in ("legal", "copyright", "login_button", "navigation") \
                     and b.get("published", True) and str(b.get("page")) not in our_ids:
                 await self.set_visible({"scope": "home_block", "item": str(b.get("id"))},
                                        f"bloc d'accueil modèle {b.get('header_title') or b.get('name')}")
@@ -527,6 +623,124 @@ class McpPublisher:
                 await self.call("myapp_add", {"add": {"kind": "home_block", "type": "content",
                                                       "source": str(p.get("id") or p.get("name"))}},
                                 f"bloc d'accueil {p.get('name')}")
+
+    def hero_image(self) -> str | None:
+        name = norm(self.plan.app_name)
+        cands = []
+        for s in self.plan.sections:
+            for it in s.items:
+                if is_public_url(it.image_url) and not (OTHER_PLACE.search(it.title) and name not in norm(it.title)):
+                    cands.append((0 if s.type == SectionType.home else 1, it.image_url))
+        if is_public_url(self.plan.identity.logo_url):
+            cands.append((2, self.plan.identity.logo_url))
+        return sorted(cands)[0][1] if cands else None
+
+    def hero_images(self, n: int) -> list[str]:
+        first = self.hero_image()
+        name = norm(self.plan.app_name)
+        out = [first] if first else []
+        for s in self.plan.sections:
+            for it in s.items:
+                u = it.image_url
+                if is_public_url(u) and u not in out and not (OTHER_PLACE.search(it.title) and name not in norm(it.title)):
+                    out.append(u)
+        return (out * n)[:n] if out else []
+
+    async def options(self, target: dict) -> list[dict]:
+        ok, data = await self.gb.call("myapp_get_app", {**self.app, "target": target})
+        if not ok:
+            return []
+        opts = [d for d in walk(data) if d.get("intent") and d.get("current", "__") != "__"]
+        return opts or [d for d in walk(data) if d.get("intent") and (d.get("item") or d.get("label"))]
+
+    async def apply_options(self, target: dict, opts: list[dict], pick, label: str) -> int:
+        """pick(option) -> valeur ou None ; envoie chaque changement seul (un refus n'en bloque pas d'autres)."""
+        n = 0
+        for o in opts:
+            v = pick(o)
+            if v is None:
+                continue
+            ch = {"intent": o["intent"], "value": v}
+            for k in ("role", "item", "detail"):
+                if o.get(k):
+                    ch[k] = o[k]
+            tgt = {**target, **({"element": o["element"]} if o.get("element") else {})}
+            ok, _ = await self.gb.call("myapp_change", {**self.app, "target": tgt, "changes": [ch]})
+            n += ok
+        self.step(label, n > 0, f"{n} réglage(s) appliqué(s)" if n else "aucun réglage accepté (voir mcp_debug.json)")
+        return n
+
+    async def home_layout(self) -> None:
+        """Accueil façon vraie app : héros (nom, photo, accroche, bouton) en haut, nos rubriques, mentions en bas."""
+        ok, data = await self.gb.call("myapp_get_app", self.app)
+        if not ok:
+            return
+        blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]
+                  if isinstance(b, dict)]
+        pages = {str(p.get("id")): p for p in pages_of(data)}
+        map_page = next((pid for pid, p in pages.items() if p.get("type") == "map" and pid in self.used_ids), None)
+        phone = (self.plan.evidence_summary or {}).get("contact", {}).get("phone")
+        tagline = clean_text(self.plan.tagline or "")
+        if not tagline or len(tagline) > 60:
+            tagline = " · ".join(x for x in (self.plan.profile.category.capitalize(), self.plan.input.city) if x)
+        # 1. héros : on réutilise le bloc « navigation » du modèle (slider) avec nos textes et photos
+        hero = next((b for b in blocks if b.get("type") == "navigation"), None)
+        if hero:
+            tgt = {"scope": "home_block", "item": str(hero["id"])}
+            await self.set_visible_on(tgt, "héros")
+            opts = await self.options(tgt)
+            elems = sorted({o.get("element") for o in opts if o.get("element")} - {None})
+            imgs = self.hero_images(max(1, len(elems)))
+            el_index = {e: k for k, e in enumerate(elems)}
+
+            def pick(o):
+                lab = norm(f"{o.get('item', '')} {o.get('label', '')} {o.get('role', '')}")
+                if o["intent"] == "images" and o.get("detail") in (None, "image") and imgs:
+                    return imgs[el_index.get(o.get("element"), 0) % len(imgs)]
+                if o["intent"] == "texts":
+                    if "button" in lab or "bouton" in lab or "cta" in lab:
+                        return "Appeler" if phone else "Nous trouver"
+                    if "sub" in lab or "description" in lab or "text" in lab and "title" not in lab:
+                        return tagline
+                    if "title" in lab or "titre" in lab:
+                        return self.plan.app_name
+                if o["intent"] == "link":
+                    if phone:
+                        return {"phone": phone}
+                    if map_page:
+                        return {"page": map_page}
+                return None
+            await self.apply_options(tgt, opts, pick, "héros de l'accueil")
+        # 2. ordre : héros, nos rubriques (galerie, carte...), mentions légales à la fin
+        ours = [b for b in blocks if b.get("type") == "content" and str(b.get("page")) in self.used_ids]
+        prio = {"photo_galleries": 1, "articles": 2, "events": 2, "map": 3}
+        ours.sort(key=lambda b: prio.get(str(pages.get(str(b.get("page")), {}).get("type")), 5))
+        legal = [b for b in blocks if b.get("type") in ("legal", "copyright")]
+        order = ([hero] if hero else []) + ours + legal
+        for pos, b in enumerate(order, 1):
+            await self.gb.call("myapp_change", {**self.app, "target": {"scope": "home_block", "item": str(b["id"])},
+                                                "changes": [{"intent": "order", "value": {"position": pos}}]})
+        self.step("ordre de l'accueil", True, " > ".join(str(b.get("header_title") if b.get("type") != "navigation"
+                                                               else "héros") for b in order))
+        # 3. lisibilité : texte clair sur les blocs à fond foncé (mentions légales)
+        for b in legal:
+            tgt = {"scope": "home_block", "item": str(b["id"])}
+            opts = [o for o in await self.options(tgt) if o.get("intent") == "colors"]
+            bg = next((o.get("current") for o in opts if "background" in norm(f"{o.get('item')} {o.get('label')}")
+                       and isinstance(o.get("current"), str) and o["current"].startswith("#")), None)
+            if bg:
+                txt = on_color(bg)
+                await self.apply_options(tgt, opts, lambda o: txt if "background" not in norm(
+                    f"{o.get('item')} {o.get('label')}") and o.get("detail") in (None, "color") else None,
+                    "contraste des mentions légales")
+
+    async def set_visible_on(self, target: dict, label: str) -> None:
+        for value in (True, "visible"):
+            ok, _ = await self.gb.call("myapp_change", {**self.app, "target": target,
+                                                        "changes": [{"intent": "visibility", "value": value}]})
+            if ok:
+                return
+        self.step(label, False, "impossible de l'afficher")
 
     async def unpublish_sensitive(self) -> None:
         """Repasse en brouillon les contenus sensibles déjà publiés (faits divers d'un run précédent)."""
@@ -569,6 +783,7 @@ class McpPublisher:
         await self.unpublish_sensitive()
         if config.GOODBARBER_HIDE_TEMPLATE:
             await self.hide_template()
+            await self.home_layout()
         ok, prev = await self.gb.call("myapp_get_preview", self.app)
         if ok:
             m = re.search(r"https://\S+", prev if isinstance(prev, str) else str(prev))

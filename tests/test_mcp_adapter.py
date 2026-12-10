@@ -29,8 +29,8 @@ class FakeGB:
         if name == "myapp_get_app":
             part = args["target"]["part"]
             if part == "palette":
-                return True, {"addresses": [{"intent": "colors", "item": "primary", "label": "Main color"},
-                                            {"intent": "colors", "item": "background", "label": "Background"}]}
+                return True, {"addresses": [{"intent": "colors", "item": "main.color_1", "label": "Main color 1", "detail": "color", "current": "#000000"},
+                                            {"intent": "colors", "item": "header.title", "label": "Header title", "detail": "color", "current": "#FFFFFF"}]}
             return True, {"addresses": [{"intent": "fonts", "item": "titles", "label": "Titles"},
                                         {"intent": "fonts", "item": "texts", "label": "Body"}]}
         if name == "myapp_add":
@@ -81,7 +81,8 @@ def test_publish_with_fake_server():
     art = [c for c in content if c["type"] == "article"]
     assert "Source" in art[0]["blocks"][-1]["text"] and "automatiquement" in art[1]["blocks"][-1]["text"]
     col = next(c for c in gb.calls if c[0] == "myapp_change" and c[1]["target"].get("part") == "palette")
-    assert {"intent": "colors", "item": "primary", "value": "#112233"} in col[1]["changes"]
+    assert {"intent": "colors", "item": "main.color_1", "detail": "color", "value": "#112233"} in col[1]["changes"]
+    assert {"intent": "colors", "item": "header.title", "detail": "color", "value": "#FFFFFF"} in col[1]["changes"]
     assert pub.preview_url == "https://preview.goodbarber.example/abc"
     hidden = [c[1]["target"] for c in gb.calls if c[0] == "myapp_change"
               and c[1]["changes"][0]["intent"] == "visibility"]
