@@ -35,6 +35,8 @@ GOODBARBER_OAUTH_PORT = int(os.getenv("GOODBARBER_OAUTH_PORT", "8765"))
 GOODBARBER_CREATE_APP = os.getenv("GOODBARBER_CREATE_APP", "0") == "1"
 GOODBARBER_GENERATED_STATUS = os.getenv("GOODBARBER_GENERATED_STATUS", "published")  # published | draft
 GOODBARBER_MARK_PROVENANCE = os.getenv("GOODBARBER_MARK_PROVENANCE", "1") == "1"
+# 1 => masque les pages et blocs d'accueil du modèle de départ qui ne viennent pas du plan
+GOODBARBER_HIDE_TEMPLATE = os.getenv("GOODBARBER_HIDE_TEMPLATE", "1") == "1"
 GOODBARBER_MAX_ITEMS = int(os.getenv("GOODBARBER_MAX_ITEMS", "12"))
 
 HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "15"))

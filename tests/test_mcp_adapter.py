@@ -13,12 +13,19 @@ class FakeGB:
         self.sections = {}
 
     async def call(self, name, args=None):
-        args = args or {}
+        from gbgen.goodbarber.mcp_client import _unwrap
+        ok, data = await self._call(name, args or {})
+        return ok, _unwrap(data)
+
+    async def _call(self, name, args):
         self.calls.append((name, args))
         if name == "myapp_get_app" and "target" not in args:
             if "app" not in args:
                 return True, {"apps": [{"id": "123", "name": "Demo"}]}
-            return True, {"pages": [{"id": "1", "name": "Accueil", "type": "home"}]}
+            return True, {"result": '{"pages": [{"id": "1", "name": "Accueil", "type": "home"}, '
+                                    '{"id": "2", "name": "Families", "type": "articles"}, '
+                                    '{"id": "3", "name": "Actualités", "type": "articles"}], '
+                                    '"home_blocks": [{"id": "9", "type": "content", "page": "2"}]}'}
         if name == "myapp_get_app":
             part = args["target"]["part"]
             if part == "palette":
@@ -64,7 +71,7 @@ def test_publish_with_fake_server():
     names = [c[0] for c in gb.calls]
     assert pub.app == {"app": "123"}
     adds = [c[1]["add"] for c in gb.calls if c[0] == "myapp_add" and c[1]["add"]["kind"] == "page"]
-    assert [(a["name"], a["type"]) for a in adds] == [("Actualités", "articles"), ("Agenda", "events"),
+    assert [(a["name"], a["type"]) for a in adds] == [("Agenda", "events"),
                                                      ("Nous trouver", "map"), ("À propos", "about_page")]
     content = [c[1] for c in gb.calls if c[0] == "content_add"]
     types = [c["type"] for c in content]
@@ -76,6 +83,10 @@ def test_publish_with_fake_server():
     col = next(c for c in gb.calls if c[0] == "myapp_change" and c[1]["target"].get("part") == "palette")
     assert {"intent": "colors", "item": "primary", "value": "#112233"} in col[1]["changes"]
     assert pub.preview_url == "https://preview.goodbarber.example/abc"
+    hidden = [c[1]["target"] for c in gb.calls if c[0] == "myapp_change"
+              and c[1]["changes"][0]["intent"] == "visibility"]
+    assert {"scope": "page", "page": "2"} in hidden and {"scope": "home_block", "item": "9"} in hidden
+    assert all(t.get("page") != "3" for t in hidden)
     assert pub.stats["skipped"] == 2 and "myapp_get_preview" in names
 
 

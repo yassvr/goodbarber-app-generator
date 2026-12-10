@@ -165,17 +165,28 @@ def _make_auth(log):
 
 
 # ---------- Lecture tolérante des réponses ----------
+def _unwrap(p: Any) -> Any:
+    """Le serveur renvoie souvent {"result": "<json en texte>"} : on décode ce texte."""
+    for _ in range(3):
+        if isinstance(p, dict) and len(p) == 1 and isinstance(next(iter(p.values())), str):
+            p = next(iter(p.values()))
+        if isinstance(p, str) and p.strip()[:1] in ("{", "["):
+            try:
+                p = json.loads(p)
+                continue
+            except Exception:
+                pass
+        break
+    return p
+
+
 def payload_of(res: Any) -> Any:
     """Renvoie le contenu utile d'un CallToolResult : JSON structuré si possible, sinon le texte."""
     sc = getattr(res, "structuredContent", None) or getattr(res, "structured_content", None)
     if sc:
-        return sc
+        return _unwrap(sc)
     texts = [getattr(c, "text", "") for c in (getattr(res, "content", None) or []) if getattr(c, "text", None)]
-    txt = "\n".join(texts)
-    try:
-        return json.loads(txt)
-    except Exception:
-        return txt
+    return _unwrap("\n".join(texts))
 
 
 def text_of(res: Any) -> str:
@@ -225,8 +236,7 @@ class GoodBarberMCP:
             return False, f"{type(e).__name__}: {e}"
         p = payload_of(res)
         bad = bool(getattr(res, "isError", False) or getattr(res, "is_error", False))
-        refus = p if isinstance(p, str) else (p.get("result") if isinstance(p, dict) else None)
-        if isinstance(refus, str) and refus.lstrip().startswith("Refused"):
+        if isinstance(p, str) and p.lstrip().startswith("Refused"):
             bad = True
         return not bad, p
 

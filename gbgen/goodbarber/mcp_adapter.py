@@ -196,6 +196,7 @@ class McpPublisher:
         self.steps: list[dict] = []
         self.stats = {"collected": 0, "generated": 0, "skipped": 0}
         self.preview_url: str | None = None
+        self.ours: set[str] = set()  # noms (normalisés) des pages créées ou reprises par ce run
 
     def step(self, name: str, ok: bool, detail: Any = "") -> None:
         d = detail if isinstance(detail, str) else str(detail)
@@ -319,6 +320,7 @@ class McpPublisher:
         return {norm(p.get("name") or p.get("title") or ""): p for p in pages_of(data)} if ok else {}
 
     async def add_page(self, name: str, ptype: str, existing: dict) -> dict | None:
+        self.ours.add(norm(name))
         if norm(name) in existing:
             self.step(f"page {name}", True, "existe déjà")
             return existing[norm(name)]
@@ -456,6 +458,56 @@ class McpPublisher:
                                                  "changes": [{"intent": "link", "value": {"url": url}}]},
                                 f"lien {net}")
 
+    async def set_visible(self, target: dict, label: str) -> bool:
+        """Masque une page ou un bloc (annulable avec myapp_undo, rien n'est supprimé)."""
+        for value in (False, "hidden"):
+            ok, data = await self.gb.call("myapp_change", {**self.app, "target": target,
+                                                            "changes": [{"intent": "visibility", "value": value}]})
+            if ok:
+                self.step(label, True, "masqué")
+                return True
+        self.step(label, False, data)
+        return False
+
+    async def hide_template(self) -> None:
+        """L'app part d'un modèle GoodBarber (pages et blocs d'accueil de démo) : on masque ce qui
+        ne vient pas de notre plan, et on met nos pages de contenu sur l'accueil."""
+        ok, data = await self.gb.call("myapp_get_app", self.app)
+        if not ok:
+            self.step("nettoyage du modèle", False, data)
+            return
+        keep_types = {"home", "settings", "customer_account", "legal", "search", "more_tab", "shopping_bag"}
+        keep_names = ("home", "accueil", "settings", "réglages", "paramètres", "my account", "mon compte",
+                      "legal", "mentions", "terms", "cgu", "privacy", "confidentialité")
+        mine = []
+        for p in pages_of(data):
+            name, ptype = norm(p.get("name") or p.get("title") or ""), str(p.get("type") or "")
+            pid = p.get("id")
+            if not name or not pid:
+                continue
+            if name in self.ours:
+                mine.append(p)
+                continue
+            if ptype in keep_types or any(k in name for k in keep_names) or p.get("published") is False \
+                    or p.get("visible") is False:
+                continue
+            await self.set_visible({"scope": "page", "page": str(pid)}, f"page modèle {p.get('name')}")
+        # Blocs d'accueil : masquer les blocs de contenu du modèle, ajouter les nôtres
+        blocks = [b for d in walk(data) if isinstance(d.get("home_blocks"), list) for b in d["home_blocks"]]
+        our_ids = {str(p.get("id")) for p in mine}
+        for b in blocks:
+            if isinstance(b, dict) and b.get("type") == "content" and b.get("published", True) \
+                    and str(b.get("page")) not in our_ids:
+                await self.set_visible({"scope": "home_block", "item": str(b.get("id"))},
+                                       f"bloc d'accueil modèle {b.get('header_title') or b.get('name')}")
+        shown = {str(b.get("page")) for b in blocks if isinstance(b, dict)}
+        for p in mine:
+            if str(p.get("type") or "") in ("articles", "events", "photo_galleries", "videos", "map", "") \
+                    and str(p.get("id")) not in shown:
+                await self.call("myapp_add", {"add": {"kind": "home_block", "type": "content",
+                                                      "source": str(p.get("id") or p.get("name"))}},
+                                f"bloc d'accueil {p.get('name')}")
+
     async def run(self) -> None:
         if not await self.resolve_app():
             return
@@ -476,6 +528,8 @@ class McpPublisher:
                                                  "changes": [{"intent": "link", "value": {"url": self.plan.input.url}}]},
                                 f"lien {s.title}")
             await self.fill(s, page)
+        if config.GOODBARBER_HIDE_TEMPLATE:
+            await self.hide_template()
         ok, prev = await self.gb.call("myapp_get_preview", self.app)
         if ok:
             m = re.search(r"https://\S+", prev if isinstance(prev, str) else str(prev))
