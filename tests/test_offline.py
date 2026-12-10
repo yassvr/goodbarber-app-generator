@@ -25,7 +25,7 @@ def test_pipeline_dry_run(site, tmp_path, monkeypatch):
     from gbgen import cache, config
     monkeypatch.setattr(cache, "RUNS_DIR", tmp_path)
     monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "")
-    monkeypatch.setattr(config, "GOODBARBER_API_KEY", "")
+    monkeypatch.setattr(config, "GOODBARBER_MCP", "off")
     from gbgen.models import BusinessInput
     from gbgen.pipeline import run
 

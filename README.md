@@ -58,7 +58,7 @@ Sans aucune clé, tout tourne quand même : analyse heuristique + adaptateur Goo
 |---|---|---|
 | A Collecte | `gbgen/sources/` | clé Tavily/Serper, Instagram/Facebook (og tags), Playwright pour sites JS, plus d'annuaires |
 | B IA | `gbgen/ai/` | prompts, qualité du contenu, sections events/catalog, langue corse ? |
-| C GoodBarber | `gbgen/goodbarber/` | **vérifier les endpoints** Builder/Content API (`ENDPOINTS`), auth, ou passer par le MCP GoodBarber |
+| C GoodBarber | `gbgen/goodbarber/` | connexion MCP (`gb_mcp.py login`), vérifier couleurs/polices/pages sur une vraie app |
 | D Identité + démo | `gbgen/identity/`, `gbgen/preview.py`, `web/` | palettes, polices, aperçu, front de démo |
 
 Le contrat entre tout le monde : `gbgen/models.py`. On le modifie ensemble.
@@ -70,10 +70,31 @@ Le contrat entre tout le monde : `gbgen/models.py`. On le modifie ensemble.
 - `GET /runs/{id}` : app_plan.json · `GET /runs/{id}/preview` : maquette téléphone
 - `GET /feeds/{id}/{section}.xml` : flux RSS à brancher dans une section RSS GoodBarber
 
-## GoodBarber : ce qui est sûr / pas sûr
+## GoodBarber via MCP
 
-- Aucune API ne crée une app : créer l'app vide à la main (essai 30 jours), puis clé API avec le module « My App ».
-- Builder API (design, sections, navigation) : https://classic.goodbarber.dev/myappapi/v1/documentation/ (endpoints **non vérifiés**)
-- Content API : https://classic.goodbarber.dev/publicapi/v1/documentation/
-- MCP : `https://mcp.goodbarber.dev/v2/mcp` (~150 outils, OAuth avec clé du back office)
-- Plan B fiable : sections RSS alimentées par nos flux `/feeds/...` + checklist `goodbarber_setup.md`.
+L'étape 5 passe par le serveur MCP officiel `https://mcp.goodbarber.dev/v2/mcp` (OAuth 2.1, 34 outils).
+
+1. Dans le back-office de l'app : page **Public API / serveur MCP**, générer ou copier la **clé Public API**.
+2. Se connecter une fois (le navigateur s'ouvre, coller la clé, valider) :
+
+```powershell
+python gb_mcp.py login
+```
+
+3. Vérifier : `python gb_mcp.py app` (pages de l'app) et `python gb_mcp.py tools` (schémas dans `runs/mcp_tools.json`).
+4. Ensuite chaque run (API, front ou `cli.py`) pousse le plan dans l'app. Pour repousser un run déjà fait :
+
+```powershell
+python gb_mcp.py publish <run_id>
+```
+
+Ce que fait l'adaptateur (`gbgen/goodbarber/mcp_adapter.py`) :
+- nom de l'app, couleurs (palette) et polices (`myapp_change`), logo si URL publique ;
+- une page par section, dans le menu (`myapp_add`) : articles, agenda, carte, galerie, vidéos, À propos, contact, liens réseaux sociaux ;
+- le contenu (`content_add`) : chaque élément finit par « Source : … » (collecté) ou « Texte rédigé automatiquement » (généré) ;
+- un lien d'aperçu (`myapp_get_preview`), renvoyé dans `goodbarber_result`.
+
+Les changements de design/structure restent en brouillon jusqu'au bouton **Publier** du back-office ;
+le contenu est visible tout de suite. Sans connexion, on reste en **dry-run** (export local + flux RSS).
+`GOODBARBER_CREATE_APP=1` crée une app neuve à chaque run (`myapp_propose` + `myapp_create`).
+Débogage d'un appel : `python gb_mcp.py call content_get '{"type":"section","section_type":"article"}'`.

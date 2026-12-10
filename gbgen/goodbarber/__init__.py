@@ -1,17 +1,14 @@
 """Étape 5 : pousser l'AppPlan dans GoodBarber.
 
-Trois adaptateurs, choisis automatiquement :
-- DryRunAdapter : sans clés. Écrit le plan, une checklist back-office et des flux RSS.
-- ApiAdapter : GOODBARBER_API_KEY + GOODBARBER_APP_ID définis. Appelle l'API Builder/Content.
-  !! Les chemins d'endpoints ci-dessous ne sont PAS encore vérifiés (doc rendue en JS). Le rôle C
-  doit les confirmer sur https://classic.goodbarber.dev/myappapi/v1/documentation/ et
-  https://classic.goodbarber.dev/publicapi/v1/documentation/ puis corriger ENDPOINTS.
-- Le contenu peut aussi passer par le serveur MCP GoodBarber (mcp.goodbarber.dev/v2/mcp,
-  ~150 outils, OAuth avec la clé API du back-office) si les chemins REST sont une impasse.
+Deux adaptateurs, choisis automatiquement :
+- DryRunAdapter : pas de connexion GoodBarber. Écrit le plan, une checklist back-office et des flux RSS.
+- McpAdapter : une connexion OAuth au serveur MCP GoodBarber existe (python gb_mcp.py login).
+  Crée les pages, applique couleurs/polices et publie le contenu dans la vraie app
+  (voir mcp_adapter.py). L'export local est toujours fait en plus, comme secours.
 
 Chaque adaptateur produit aussi des flux RSS par section de contenu (servis par api.py sur
 /feeds/<run_id>/<section_id>.xml). GoodBarber peut créer une section RSS à partir d'une URL,
-ce qui est une solution de secours fiable pour le contenu.
+ce qui reste une solution de secours fiable pour le contenu.
 Responsable : rôle C (GoodBarber).
 """
 from __future__ import annotations
@@ -21,8 +18,6 @@ import json
 from email.utils import format_datetime
 from datetime import datetime, timezone
 from pathlib import Path
-
-import httpx
 
 from .. import config
 from ..cache import run_dir
@@ -42,14 +37,6 @@ GB_SECTION = {
     SectionType.catalog: "Article (catalogue) or Shop",
     SectionType.links: "Link / Web page",
 }
-
-# TODO(rôle C) : vérifier chaque chemin dans la doc.
-ENDPOINTS = {
-    "design": "/myapp/v1/apps/{app_id}/design/",
-    "sections": "/myapp/v1/apps/{app_id}/sections/",
-    "articles": "/publicapi/v1/apps/{app_id}/sections/{section_id}/articles/",
-}
-
 
 class Result(dict):
     """{'mode', 'files', 'steps': [{'step', 'ok', 'detail'}]}"""
@@ -121,38 +108,27 @@ class DryRunAdapter:
         return Result(mode=self.mode, files=files, steps=[{"step": "export", "ok": True, "detail": str(d)}])
 
 
-class ApiAdapter(DryRunAdapter):
-    mode = "api"
-
-    def __init__(self):
-        self.base = config.GOODBARBER_API_BASE.rstrip("/")
-        self.app_id = config.GOODBARBER_APP_ID
-        # TODO(rôle C) : confirmer le nom de l'en-tête d'auth dans la doc
-        self.headers = {"token": config.GOODBARBER_API_KEY, "Authorization": f"Bearer {config.GOODBARBER_API_KEY}"}
-
-    def _call(self, method: str, key: str, payload: dict, **kw) -> dict:
-        url = self.base + ENDPOINTS[key].format(app_id=self.app_id, **kw)
-        r = httpx.request(method, url, json=payload, headers=self.headers, timeout=30)
-        return {"ok": r.is_success, "status": r.status_code, "url": url, "body": r.text[:300]}
+class McpAdapter(DryRunAdapter):
+    mode = "mcp"
 
     def publish(self, plan: AppPlan, log=lambda *_: None) -> Result:
+        from . import mcp_adapter
+
         res = super().publish(plan, log)  # garde toujours l'export local en secours
-        steps = res["steps"]
-        i = plan.identity
-        out = self._call("PUT", "design", {"colors": {"primary": i.primary, "secondary": i.secondary, "accent": i.accent,
-                                                     "background": i.background, "text": i.text},
-                                          "fonts": {"title": i.font_heading, "text": i.font_body}})
-        steps.append({"step": "design", **out})
-        log(f"  design -> {out['status']}")
-        for s in plan.sections:
-            out = self._call("POST", "sections", {"title": s.title, "type": GB_SECTION[s.type], "icon": s.icon})
-            steps.append({"step": f"section {s.id}", **out})
-            log(f"  section {s.title} -> {out['status']}")
-        res["mode"] = self.mode
+        try:
+            out = mcp_adapter.publish(plan, log)
+        except Exception as e:  # MCP injoignable, jeton expiré... : on reste sur l'export local
+            log(f"  ❌ MCP GoodBarber : {type(e).__name__}: {e} (export local conservé)")
+            res["steps"].append({"step": "mcp", "ok": False, "detail": f"{type(e).__name__}: {e}"[:500]})
+            return res
+        res["steps"] += out["steps"]
+        res.update(mode=self.mode, stats=out["stats"], preview_url=out["preview_url"], app=out["app"])
         return res
 
 
 def get_adapter():
-    if config.GOODBARBER_API_KEY and config.GOODBARBER_APP_ID:
-        return ApiAdapter()
+    from .mcp_client import has_credentials
+
+    if config.GOODBARBER_MCP != "off" and (config.GOODBARBER_MCP == "on" or has_credentials()):
+        return McpAdapter()
     return DryRunAdapter()

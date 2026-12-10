@@ -1,0 +1,495 @@
+"""Adaptateur MCP : pousse l'AppPlan dans une vraie app GoodBarber via le serveur MCP officiel.
+
+Déroulé (chaque étape est journalisée, une erreur n'arrête pas les suivantes) :
+ 0. export local (app_plan.json, checklist, flux RSS) : toujours fait, sert de secours ;
+ 1. choisir l'app : GOODBARBER_APP_ID, sinon la seule app de la connexion,
+    ou en créer une (GOODBARBER_CREATE_APP=1 : myapp_propose puis myapp_create) ;
+ 2. renommer l'app, appliquer couleurs et polices (myapp_change, brouillon annulable) ;
+ 3. créer une page par section du plan, dans le menu (myapp_add) ;
+ 4. remplir les pages avec le contenu (content_add) : articles, événements, lieux, photos,
+    vidéos, page À propos. Chaque élément est marqué « collecté » (avec sa source) ou « généré » ;
+ 5. récupérer un lien d'aperçu (myapp_get_preview).
+
+Rappel GoodBarber : les changements de design/structure restent en brouillon jusqu'au bouton
+« Publier » du back-office ; le contenu ajouté par content_add est visible tout de suite
+(sauf statut draft/stock).
+"""
+from __future__ import annotations
+
+import html
+import re
+from datetime import datetime, timedelta
+from typing import Any
+from urllib.parse import urlparse
+
+from .. import config
+from ..models import AppPlan, ContentItem, Section, SectionType
+from .mcp_client import GoodBarberMCP, run_async
+
+# Type de page GoodBarber (myapp_add, add.type) pour chaque type de section du plan
+PAGE_TYPE = {
+    SectionType.article: "articles",
+    SectionType.catalog: "articles",
+    SectionType.custom_page: "about_page",
+    SectionType.gallery: "photo_galleries",
+    SectionType.events: "events",
+    SectionType.maps: "map",
+    SectionType.contact: "contact",
+    SectionType.video: "videos",
+    SectionType.links: "web_page",
+    SectionType.social: None,  # une page lien par réseau social, voir SOCIAL_PAGE
+    SectionType.home: None,  # la home existe déjà dans toute app
+}
+# Type de contenu (content_get / content_add) pour chaque type de page
+CONTENT_TYPE = {"articles": "article", "events": "event", "map": "map",
+                "photo_galleries": "photo", "videos": "video"}
+SOCIAL_PAGE = {"facebook": "facebook_link", "instagram": "instagram_link", "x": "x_link",
+               "twitter": "x_link", "tiktok": "tiktok_link", "threads": "threads_link",
+               "whatsapp": "whatsapp_link", "snapchat": "snapchat_link", "discord": "discord_link"}
+# Catégorie du profil -> starter GoodBarber (pour la création d'app)
+STARTER = [("restau", "restaurant"), ("bar", "restaurant"), ("café", "restaurant"),
+           ("touris", "tourism"), ("hôtel", "tourism"), ("hotel", "tourism"), ("camping", "tourism"),
+           ("assoc", "non_profit"), ("ong", "non_profit"), ("club", "non_profit"),
+           ("école", "school"), ("ecole", "school"), ("formation", "online_courses"),
+           ("média", "newspaper"), ("media", "newspaper"), ("journal", "newspaper"), ("radio", "radio_station"),
+           ("événement", "events"), ("evenement", "events"), ("festival", "events"),
+           ("commerce", "other_shop"), ("boutique", "other_shop"), ("épicerie", "grocery"),
+           ("église", "faith"), ("paroisse", "faith"), ("service", "services"), ("artisan", "services")]
+
+
+# ---------- Utilitaires de lecture des réponses (format exact non documenté : lecture tolérante) ----------
+def walk(obj: Any):
+    """Parcourt récursivement tous les dicts d'une réponse."""
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            yield from walk(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from walk(v)
+
+
+def find_id(obj: Any, keys=("content_id", "page_id", "id", "app_id", "section_id")) -> Any:
+    for d in walk(obj):
+        for k in keys:
+            if d.get(k) not in (None, ""):
+                return d[k]
+    if isinstance(obj, str):
+        m = re.search(r"\b(?:id|ID)\s*[:=]?\s*[\"']?([A-Za-z0-9_-]+)", obj)
+        return m.group(1) if m else None
+    return None
+
+
+def norm(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+
+def pages_of(app_data: Any) -> list[dict]:
+    """Pages lues avec myapp_get_app (dicts qui ont un nom et un id)."""
+    out = []
+    for d in walk(app_data):
+        if isinstance(d.get("pages"), list):
+            out += [p for p in d["pages"] if isinstance(p, dict)]
+    return out
+
+
+def sections_of(data: Any) -> list[dict]:
+    """Sections lues avec content_get type section (avec leurs catégories)."""
+    out = []
+    for d in walk(data):
+        if ("categories" in d or "section_id" in d) and (d.get("name") or d.get("title")):
+            out.append(d)
+    return out
+
+
+def cat_ids(section: dict) -> list[int]:
+    ids = []
+    for c in section.get("categories") or []:
+        cid = c.get("id") if isinstance(c, dict) else c
+        try:
+            ids.append(int(cid))
+        except (TypeError, ValueError):
+            pass
+    return ids
+
+
+def as_int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_date(s: str | None) -> tuple[datetime | None, bool]:
+    """Date d'un événement -> (datetime avec fuseau Paris, journée entière ?). None si illisible."""
+    if not s:
+        return None, False
+    s = s.strip()
+    tz = datetime.now().astimezone().tzinfo
+    for fmt, all_day in (("%Y-%m-%dT%H:%M:%S%z", False), ("%Y-%m-%dT%H:%M:%S", False), ("%Y-%m-%dT%H:%M", False),
+                         ("%Y-%m-%d %H:%M", False), ("%Y-%m-%d", True), ("%d/%m/%Y %H:%M", False),
+                         ("%d/%m/%Y", True), ("%d-%m-%Y", True)):
+        try:
+            dt = datetime.strptime(s.replace("Z", "+0000"), fmt)
+            return (dt if dt.tzinfo else dt.replace(tzinfo=tz)), all_day
+        except ValueError:
+            continue
+    return None, False
+
+
+def is_public_url(u: str | None) -> bool:
+    if not u:
+        return False
+    p = urlparse(u)
+    return p.scheme in ("http", "https") and p.hostname not in (None, "localhost", "127.0.0.1")
+
+
+def provenance_html(it: ContentItem) -> str:
+    """Mention collecté / généré ajoutée en fin de contenu (demandé par le brief)."""
+    if not config.GOODBARBER_MARK_PROVENANCE:
+        return ""
+    src = it.source_url or it.link
+    if it.generated:
+        base = "Texte rédigé automatiquement à partir des informations publiques"
+        return f"<p><em>{base}" + (f" (<a href=\"{html.escape(src)}\">source</a>)" if src else "") + ".</em></p>"
+    if src:
+        dom = urlparse(src).netloc or src
+        return f"<p><em>Source : <a href=\"{html.escape(src)}\">{html.escape(dom)}</a></em></p>"
+    return ""
+
+
+def body_html(it: ContentItem) -> str:
+    b = (it.body or it.summary or "").strip()
+    if b and "<" not in b:  # texte brut -> paragraphes
+        b = "".join(f"<p>{html.escape(p.strip())}</p>" for p in re.split(r"\n\s*\n", b) if p.strip())
+    return b + provenance_html(it)
+
+
+def blocks_for(it: ContentItem, with_photo=True) -> list[dict]:
+    blocks = []
+    if with_photo and is_public_url(it.image_url):
+        blocks.append({"kind": "photo", "image": it.image_url, "is_thumbnail": True, "alt_text": it.title[:500]})
+    txt = body_html(it)
+    if txt:
+        blocks.append({"kind": "text", "text": txt})
+    return blocks[:10]
+
+
+def youtube_embed(u: str | None) -> str | None:
+    if not u:
+        return None
+    m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/)([\w-]{6,})", u)
+    if m:
+        return (f'<iframe width="100%" height="100%" src="https://www.youtube.com/embed/{m.group(1)}" '
+                'frameborder="0" allowfullscreen></iframe>')
+    m = re.search(r"vimeo\.com/(\d+)", u)
+    if m:
+        return f'<iframe width="100%" height="100%" src="https://player.vimeo.com/video/{m.group(1)}" frameborder="0" allowfullscreen></iframe>'
+    return None
+
+
+# ---------- Adaptateur ----------
+class McpPublisher:
+    def __init__(self, gb: GoodBarberMCP, plan: AppPlan, log):
+        self.gb, self.plan, self.log = gb, plan, log
+        self.app: dict[str, str] = {}  # {"app": id} ou {"draft": secret}
+        self.steps: list[dict] = []
+        self.stats = {"collected": 0, "generated": 0, "skipped": 0}
+        self.preview_url: str | None = None
+
+    def step(self, name: str, ok: bool, detail: Any = "") -> None:
+        d = detail if isinstance(detail, str) else str(detail)
+        self.steps.append({"step": name, "ok": ok, "detail": d[:500]})
+        self.log(f"  {'✅' if ok else '❌'} {name}" + ("" if ok else f" : {d[:200]}"))
+
+    async def call(self, tool: str, args: dict, label: str | None = None, quiet_ok=False):
+        ok, data = await self.gb.call(tool, {**self.app, **args} if tool.startswith(("myapp_", "content_")) else args)
+        if label and (not ok or not quiet_ok):
+            self.step(label, ok, data if not ok else (find_id(data) or "ok"))
+        return ok, data
+
+    # 1. choix ou création de l'app
+    async def resolve_app(self) -> bool:
+        if config.GOODBARBER_CREATE_APP:
+            return await self.create_app()
+        if config.GOODBARBER_APP_ID:
+            self.app = {"app": config.GOODBARBER_APP_ID}
+            self.step("app", True, config.GOODBARBER_APP_ID)
+            return True
+        ok, data = await self.gb.call("myapp_get_app", {})
+        if not ok:
+            self.step("liste des apps", False, data)
+            return False
+        apps = [d for d in walk(data) if d.get("id") and d.get("name")]
+        if len(apps) == 1 or (apps and not isinstance(data, list)):
+            self.app = {"app": str(apps[0]["id"])}
+            self.step("app", True, f"{apps[0]['name']} ({apps[0]['id']})")
+            return True
+        self.step("app", False, f"plusieurs apps, renseignez GOODBARBER_APP_ID : {[(a['id'], a['name']) for a in apps]}")
+        return False
+
+    async def create_app(self) -> bool:
+        p = self.plan
+        cat = norm(p.profile.category + " " + " ".join(p.profile.activities))
+        starter = next((s for k, s in STARTER if k in cat), "other_content")
+        ok, prop = await self.gb.call("myapp_propose", {"starter": starter, "name": p.app_name[:30], "locale": "fr",
+                                                         "request": f"{p.app_name} : {p.profile.summary}"[:4000]})
+        if not ok:
+            self.step("myapp_propose", False, prop)
+            return False
+        themes = [str(d["theme"]) for d in walk(prop) if re.fullmatch(r"\d+", str(d.get("theme", "")))]
+        themes += [str(d["id"]) for d in walk(prop) if re.fullmatch(r"\d+", str(d.get("id", ""))) and "preview" in " ".join(d)]
+        if not themes:
+            self.step("myapp_propose", False, f"aucun thème lu : {str(prop)[:300]}")
+            return False
+        ok, res = await self.gb.call("myapp_create", {"base": {"starter": starter, "theme": themes[0]},
+                                                       "name": p.app_name[:30], "locale": "fr-FR"})
+        if not ok:
+            self.step("myapp_create", False, res)
+            return False
+        draft = next((d.get("draft") for d in walk(res) if str(d.get("draft", "")).startswith("dft_")), None)
+        app_id = None if draft else find_id(res, ("app", "app_id", "id"))
+        self.app = {"draft": draft} if draft else {"app": str(app_id)}
+        self.step("myapp_create", True, f"starter {starter}, thème {themes[0]}" + (" (brouillon)" if draft else f", app {app_id}"))
+        return bool(draft or app_id)
+
+    # 2. nom, couleurs, polices
+    async def design(self) -> None:
+        p, i = self.plan, self.plan.identity
+        if not config.GOODBARBER_CREATE_APP:
+            ok, _ = await self.call("myapp_change", {"target": {"scope": "app"},
+                                                     "changes": [{"intent": "name", "value": p.app_name[:30]}]})
+            if not ok:
+                await self.call("myapp_change", {"target": {"scope": "app", "part": "app_name"},
+                                                 "changes": [{"intent": "texts", "value": p.app_name[:30]}]}, "nom de l'app")
+            else:
+                self.step("nom de l'app", True, p.app_name)
+        # Couleurs : on lit les adresses modifiables de la palette, puis on les associe par mots-clés
+        ok, pal = await self.gb.call("myapp_get_app", {**self.app, "target": {"scope": "app", "part": "palette"},
+                                                        "intent": "colors"})
+        want = [(("primary", "main", "princip", "brand", "theme"), i.primary),
+                (("secondary", "second"), i.secondary), (("accent", "highlight"), i.accent),
+                (("background", "fond", "bg"), i.background), (("text", "texte", "font", "content"), i.text)]
+        changes = []
+        for d in walk(pal) if ok else []:
+            item = d.get("item") or d.get("name")
+            if not item or d.get("intent") not in (None, "colors"):
+                continue
+            label = norm(f"{item} {d.get('label', '')}")
+            for keys, color in want:
+                if any(k in label for k in keys):
+                    ch = {"intent": "colors", "item": str(item), "value": color}
+                    if d.get("detail") or "color" in str(d.get("details", "")):
+                        ch["detail"] = "color"
+                    changes.append(ch)
+                    break
+        if changes:
+            await self.call("myapp_change", {"target": {"scope": "app", "part": "palette"}, "changes": changes[:20]},
+                            f"couleurs ({len(changes)})")
+        else:
+            self.step("couleurs", False, f"palette non reconnue, à régler à la main : {str(pal)[:300]}")
+        # Polices : titres -> font_heading, le reste -> font_body
+        ok, typo = await self.gb.call("myapp_get_app", {**self.app, "target": {"scope": "app", "part": "typography"},
+                                                         "intent": "fonts"})
+        changes, seen = [], set()
+        for d in walk(typo) if ok else []:
+            item = d.get("item") or d.get("name")
+            if not item or item in seen or d.get("intent") not in (None, "fonts"):
+                continue
+            seen.add(item)
+            lab = norm(f"{item} {d.get('label', '')}")
+            font = i.font_heading if any(k in lab for k in ("title", "titre", "heading", "header")) else i.font_body
+            changes.append({"intent": "fonts", "item": str(item), "detail": "family", "value": font})
+        if changes:
+            await self.call("myapp_change", {"target": {"scope": "app", "part": "typography"}, "changes": changes[:20]},
+                            f"polices ({len(changes)})")
+        else:
+            self.step("polices", False, f"typographie non reconnue, à régler à la main : {str(typo)[:300]}")
+        if is_public_url(i.logo_url):
+            await self.call("myapp_change", {"target": {"scope": "app"}, "changes": [{"intent": "logo", "value": i.logo_url}]},
+                            "logo")
+
+    # 3. pages
+    async def existing_pages(self) -> dict[str, dict]:
+        ok, data = await self.gb.call("myapp_get_app", self.app)
+        return {norm(p.get("name") or p.get("title") or ""): p for p in pages_of(data)} if ok else {}
+
+    async def add_page(self, name: str, ptype: str, existing: dict) -> dict | None:
+        if norm(name) in existing:
+            self.step(f"page {name}", True, "existe déjà")
+            return existing[norm(name)]
+        ok, data = await self.call("myapp_add", {"add": {"kind": "page", "type": ptype, "name": name,
+                                                          "where": {"in_menu": True}}}, f"page {name} ({ptype})")
+        if not ok:
+            return None
+        page = {"name": name, "id": find_id(data, ("page_id", "id")), "type": ptype}
+        existing[norm(name)] = page
+        return page
+
+    async def ensure_categories(self, ctype: str, page_name: str) -> tuple[list[int], int | None]:
+        """(ids de catégories, id de section) de la section de contenu qui porte ce nom.
+        Une page neuve est vide : on lui ajoute une catégorie si besoin."""
+        for attempt in range(2):
+            ok, data = await self.gb.call("content_get", {**self.app, "type": "section", "section_type": ctype})
+            secs = sections_of(data) if ok else []
+            sec = next((s for s in secs if norm(s.get("name") or s.get("title")) == norm(page_name)), None)
+            if sec is None and len(secs) == 1:
+                sec = secs[0]
+            if sec is not None:
+                ids = cat_ids(sec)
+                sid = as_int(sec.get("section_id") or sec.get("id"))
+                if ids or ctype == "photo" or attempt:
+                    return ids, sid
+            await self.call("myapp_add", {"add": {"kind": "category", "in": page_name, "name": page_name}},
+                            f"catégorie {page_name}")
+        return [], None
+
+    def status_for(self, it: ContentItem) -> str:
+        return config.GOODBARBER_GENERATED_STATUS if it.generated else "published"
+
+    def count(self, it: ContentItem) -> None:
+        self.stats["generated" if it.generated else "collected"] += 1
+
+    async def fill(self, s: Section, page: dict) -> None:
+        ptype = page["type"]
+        items = s.items[: config.GOODBARBER_MAX_ITEMS]
+        if not items:
+            return
+        if ptype == "about_page":
+            pid = as_int(page.get("id"))
+            blocks = []
+            for it in items:
+                if is_public_url(it.image_url):
+                    blocks.append({"kind": "photo", "image": it.image_url})
+                blocks.append({"kind": "text", "text": f"<h2>{html.escape(it.title)}</h2>{body_html(it)}"})
+                self.count(it)
+            if pid:
+                for k in range(0, len(blocks), 10):
+                    await self.call("content_add", {"type": "page", "content_id": pid, "blocks": blocks[k:k + 10]},
+                                    f"page {s.title} : blocs {k + 1}-{min(k + 10, len(blocks))}")
+            else:
+                self.step(f"page {s.title}", False, "id de page inconnu, contenu non ajouté")
+            return
+        ctype = CONTENT_TYPE.get(ptype)
+        if not ctype:
+            return
+        cats, sid = await self.ensure_categories(ctype, page["name"])
+        if ctype == "photo":
+            photos = [{"image": it.image_url, "title": it.title[:250],
+                       "description": (it.summary or "")[:500]} for it in items if is_public_url(it.image_url)]
+            if not sid:
+                self.step(f"galerie {s.title}", False, "section photo introuvable")
+                return
+            for k in range(0, len(photos), 10):
+                ok, _ = await self.call("content_add", {"type": "photo", "section_id": sid, "photos": photos[k:k + 10]},
+                                        f"galerie {s.title} : {len(photos[k:k + 10])} photo(s)")
+            for it in items:
+                self.count(it)
+            return
+        if not cats:
+            self.step(f"contenu {s.title}", False, "aucune catégorie lue pour cette page")
+            return
+        for it in items:
+            args: dict[str, Any] = {"type": ctype, "title": it.title[:250], "category_ids": cats[:1],
+                                    "status": self.status_for(it)}
+            if it.summary:
+                args["summary"] = it.summary[:500]
+            if ctype == "event":
+                start, all_day = parse_date(it.date)
+                if not start:
+                    self.stats["skipped"] += 1
+                    self.step(f"événement {it.title[:40]}", False, f"date illisible ({it.date!r}), ignoré")
+                    continue
+                end = start + (timedelta(hours=23, minutes=59) if all_day else timedelta(hours=2))
+                args.update(starts_at=start.isoformat(timespec="seconds"), ends_at=end.isoformat(timespec="seconds"),
+                            all_day=all_day)
+                if it.address:
+                    args["address"] = it.address
+                if it.link:
+                    args["event_url"] = it.link
+            elif ctype == "map":
+                if it.lat is None or it.lng is None:  # GoodBarber interdit d'inventer des coordonnées
+                    self.stats["skipped"] += 1
+                    self.step(f"lieu {it.title[:40]}", False, "coordonnées manquantes, ignoré")
+                    continue
+                args.update(address=it.address or it.title, latitude=it.lat, longitude=it.lng)
+                if it.link:
+                    args["website"] = it.link
+                args["pin_color"] = self.plan.identity.primary if re.fullmatch(r"#[0-9a-fA-F]{6}", self.plan.identity.primary) else ""
+            elif ctype == "video":
+                emb = youtube_embed(it.link) or youtube_embed(it.source_url)
+                if not emb:
+                    self.stats["skipped"] += 1
+                    continue
+                args["player_embed"] = emb
+            if ctype == "article" and it.date:
+                d, _ = parse_date(it.date)
+                if d:
+                    args["date"] = d.isoformat(timespec="seconds")
+            blocks = blocks_for(it, with_photo=ctype != "video")
+            if blocks:
+                args["blocks"] = blocks
+            # pas de doublon si on relance : on cherche le titre avant d'ajouter
+            ok, found = await self.gb.call("content_get", {**self.app, "type": ctype, "search": [it.title[:80]],
+                                                           "per_page": 5})
+            if ok and any(norm(d.get("title", "")) == norm(it.title[:250]) for d in walk(found)):
+                self.step(f"{ctype} {it.title[:40]}", True, "existe déjà")
+                continue
+            ok, _ = await self.call("content_add", args,
+                                    f"{ctype} {it.title[:40]} ({'généré' if it.generated else 'collecté'})")
+            if ok:
+                self.count(it)
+
+    async def social_pages(self, existing: dict) -> None:
+        socials = (self.plan.evidence_summary or {}).get("socials") or {}
+        for net, url in socials.items():
+            ptype = SOCIAL_PAGE.get(norm(net))
+            if not ptype:
+                continue
+            page = await self.add_page(net.capitalize(), ptype, existing)
+            if page and url:
+                await self.call("myapp_change", {"target": {"scope": "page", "page": page.get("id") or page["name"]},
+                                                 "changes": [{"intent": "link", "value": {"url": url}}]},
+                                f"lien {net}")
+
+    async def run(self) -> None:
+        if not await self.resolve_app():
+            return
+        await self.design()
+        existing = await self.existing_pages()
+        for s in self.plan.sections:
+            if s.type == SectionType.social:
+                await self.social_pages(existing)
+                continue
+            ptype = PAGE_TYPE.get(s.type)
+            if not ptype:
+                continue
+            page = await self.add_page(s.title, ptype, existing)
+            if not page:
+                continue
+            if ptype == "web_page" and self.plan.input.url:
+                await self.call("myapp_change", {"target": {"scope": "page", "page": page.get("id") or page["name"]},
+                                                 "changes": [{"intent": "link", "value": {"url": self.plan.input.url}}]},
+                                f"lien {s.title}")
+            await self.fill(s, page)
+        ok, prev = await self.gb.call("myapp_get_preview", self.app)
+        if ok:
+            m = re.search(r"https://\S+", prev if isinstance(prev, str) else str(prev))
+            self.preview_url = next((d.get("url") or d.get("preview_url") for d in walk(prev)
+                                     if d.get("url") or d.get("preview_url")), None) or (m.group(0).rstrip("'\",}") if m else None)
+        self.step("aperçu", bool(self.preview_url), self.preview_url or prev)
+        self.log(f"  contenu : {self.stats['collected']} collecté(s), {self.stats['generated']} généré(s), "
+                 f"{self.stats['skipped']} ignoré(s)")
+
+
+async def publish_async(plan: AppPlan, log) -> dict:
+    async with GoodBarberMCP(log) as gb:
+        log(f"  MCP connecté : {len(gb.tools)} outils disponibles")
+        pub = McpPublisher(gb, plan, log)
+        await pub.run()
+        return {"steps": pub.steps, "stats": pub.stats, "preview_url": pub.preview_url,
+                "app": pub.app.get("app") or ("brouillon" if pub.app.get("draft") else None)}
+
+
+def publish(plan: AppPlan, log) -> dict:
+    return run_async(publish_async(plan, log))

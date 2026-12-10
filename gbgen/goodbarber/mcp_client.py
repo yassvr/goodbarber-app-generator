@@ -1,0 +1,228 @@
+"""Client MCP GoodBarber (Streamable HTTP + OAuth 2.1).
+
+Serveur : https://mcp.goodbarber.dev/v2/mcp (spécification vérifiée sur la server card
+https://mcp.goodbarber.dev/.well-known/mcp/server-card.json).
+
+Authentification : OAuth 2.1 avec enregistrement dynamique du client et PKCE.
+Au premier appel, le navigateur s'ouvre sur la page d'autorisation GoodBarber : on y colle la
+**clé Public API** de l'app (back-office > Public API / serveur MCP), on valide, et GoodBarber
+redirige vers un petit serveur local (http://127.0.0.1:<port>/callback) qui récupère le code.
+Les jetons sont ensuite stockés dans GOODBARBER_TOKEN_FILE et réutilisés (rafraîchis tout seuls).
+
+Outils utilisés (34 au total sur le serveur) :
+- myapp_get_app / myapp_add / myapp_change / myapp_get_preview / myapp_propose / myapp_create
+  : structure de l'app (pages, menu, couleurs, polices, nom).
+- content_get / content_add : contenu (articles, événements, lieux, photos, vidéos, pages À propos).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from .. import config
+
+
+def token_file() -> Path:
+    return Path(config.GOODBARBER_TOKEN_FILE)
+
+
+def has_credentials() -> bool:
+    """Vrai si une connexion OAuth a déjà été faite (jetons enregistrés)."""
+    try:
+        data = json.loads(token_file().read_text(encoding="utf-8"))
+        return bool(data.get("tokens", {}).get("access_token"))
+    except Exception:
+        return False
+
+
+# ---------- Stockage des jetons (fichier JSON local, jamais commité) ----------
+class FileTokenStorage:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def _read(self) -> dict:
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _write(self, data: dict) -> None:
+        self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    async def get_tokens(self):
+        from mcp.shared.auth import OAuthToken
+        t = self._read().get("tokens")
+        return OAuthToken.model_validate(t) if t else None
+
+    async def set_tokens(self, tokens) -> None:
+        d = self._read()
+        d["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
+        self._write(d)
+
+    async def get_client_info(self):
+        from mcp.shared.auth import OAuthClientInformationFull
+        c = self._read().get("client")
+        return OAuthClientInformationFull.model_validate(c) if c else None
+
+    async def set_client_info(self, client_info) -> None:
+        d = self._read()
+        d["client"] = client_info.model_dump(mode="json", exclude_none=True)
+        self._write(d)
+
+
+# ---------- Récupération du code OAuth via un serveur HTTP local ----------
+class _CallbackServer:
+    def __init__(self, port: int):
+        self.port = port
+        self.result: dict[str, str] = {}
+        self.done = threading.Event()
+
+    def start(self) -> None:
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                q = parse_qs(urlparse(self.path).query)
+                outer.result = {k: v[0] for k, v in q.items()}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                msg = "Connexion GoodBarber réussie, vous pouvez fermer cet onglet." if "code" in q \
+                    else f"Erreur OAuth : {outer.result}"
+                self.wfile.write(f"<html><body><h2>{msg}</h2></body></html>".encode("utf-8"))
+                outer.done.set()
+
+            def log_message(self, *_):
+                pass
+
+        self.httpd = HTTPServer(("127.0.0.1", self.port), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        try:
+            self.httpd.shutdown()
+        except Exception:
+            pass
+
+
+def _redirect_uri() -> str:
+    return f"http://127.0.0.1:{config.GOODBARBER_OAUTH_PORT}/callback"
+
+
+def _make_auth(log):
+    from mcp.client.auth import OAuthClientProvider
+    from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
+
+    cb = _CallbackServer(config.GOODBARBER_OAUTH_PORT)
+
+    async def redirect_handler(url: str) -> None:
+        cb.start()
+        log("  OAuth : ouvrez cette page, collez la clé Public API de l'app et validez :")
+        log(f"  {url}")
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    async def callback_handler():
+        # attend la redirection du navigateur (5 minutes max)
+        ok = await asyncio.to_thread(cb.done.wait, 300)
+        cb.stop()
+        if not ok or "code" not in cb.result:
+            raise RuntimeError(f"OAuth GoodBarber annulé ou expiré : {cb.result or 'pas de réponse'}")
+        return AuthorizationCodeResult(code=cb.result["code"], state=cb.result.get("state"),
+                                       iss=cb.result.get("iss"))
+
+    meta = OAuthClientMetadata(
+        client_name="GoodBarber App Generator",
+        redirect_uris=[_redirect_uri()],
+        grant_types=["authorization_code", "refresh_token"],
+        response_types=["code"],
+        token_endpoint_auth_method="none",
+        scope="myapp:read myapp:write",
+    )
+    return OAuthClientProvider(
+        server_url=config.GOODBARBER_MCP_URL,
+        client_metadata=meta,
+        storage=FileTokenStorage(token_file()),
+        redirect_handler=redirect_handler,
+        callback_handler=callback_handler,
+    )
+
+
+# ---------- Lecture tolérante des réponses ----------
+def payload_of(res: Any) -> Any:
+    """Renvoie le contenu utile d'un CallToolResult : JSON structuré si possible, sinon le texte."""
+    sc = getattr(res, "structuredContent", None) or getattr(res, "structured_content", None)
+    if sc:
+        return sc
+    texts = [getattr(c, "text", "") for c in (getattr(res, "content", None) or []) if getattr(c, "text", None)]
+    txt = "\n".join(texts)
+    try:
+        return json.loads(txt)
+    except Exception:
+        return txt
+
+
+def text_of(res: Any) -> str:
+    p = payload_of(res)
+    return p if isinstance(p, str) else json.dumps(p, ensure_ascii=False)
+
+
+class GoodBarberMCP:
+    """Session MCP asynchrone. Utilisation :
+
+        async with GoodBarberMCP(log) as gb:
+            ok, data = await gb.call("myapp_get_app", {})
+    """
+
+    def __init__(self, log=lambda *_: None):
+        self.log = log
+        self._stack = None
+        self.client = None
+        self.tools: dict[str, dict] = {}
+
+    async def __aenter__(self):
+        from contextlib import AsyncExitStack
+
+        from mcp import Client
+        from mcp.client.streamable_http import streamable_http_client
+        from mcp.shared._httpx_utils import create_mcp_http_client
+
+        self._stack = AsyncExitStack()
+        http = await self._stack.enter_async_context(create_mcp_http_client(auth=_make_auth(self.log)))
+        self.client = await self._stack.enter_async_context(
+            Client(streamable_http_client(config.GOODBARBER_MCP_URL, http_client=http)))
+        lt = await self.client.list_tools()
+        self.tools = {t.name: (t.inputSchema if hasattr(t, "inputSchema") else {}) for t in lt.tools}
+        return self
+
+    async def __aexit__(self, *exc):
+        if self._stack:
+            await self._stack.aclose()
+
+    async def call(self, name: str, args: dict | None = None) -> tuple[bool, Any]:
+        """Appelle un outil. Renvoie (ok, payload). Les refus « Refused (<code>): ... » sont des ok=False."""
+        if self.tools and name not in self.tools:
+            return False, f"outil {name} absent de ce serveur (famille de produit non couverte ?)"
+        try:
+            res = await self.client.call_tool(name, args or {})
+        except Exception as e:  # erreur réseau / protocole
+            return False, f"{type(e).__name__}: {e}"
+        p = payload_of(res)
+        bad = bool(getattr(res, "isError", False) or getattr(res, "is_error", False))
+        refus = p if isinstance(p, str) else (p.get("result") if isinstance(p, dict) else None)
+        if isinstance(refus, str) and refus.lstrip().startswith("Refused"):
+            bad = True
+        return not bad, p
+
+
+def run_async(coro):
+    """Lance une coroutine depuis du code synchrone (pipeline, thread de l'API)."""
+    return asyncio.run(coro)

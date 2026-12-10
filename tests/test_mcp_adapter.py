@@ -1,0 +1,85 @@
+"""Tests de l'adaptateur MCP avec un faux serveur GoodBarber (aucun réseau)."""
+import asyncio
+
+from gbgen.goodbarber.mcp_adapter import McpPublisher, parse_date, provenance_html
+from gbgen.models import (AppPlan, BusinessInput, BusinessProfile, ContentItem, Section, SectionType,
+                          VisualIdentity)
+
+
+class FakeGB:
+    def __init__(self):
+        self.calls = []
+        self.tools = {}
+        self.sections = {}
+
+    async def call(self, name, args=None):
+        args = args or {}
+        self.calls.append((name, args))
+        if name == "myapp_get_app" and "target" not in args:
+            if "app" not in args:
+                return True, {"apps": [{"id": "123", "name": "Demo"}]}
+            return True, {"pages": [{"id": "1", "name": "Accueil", "type": "home"}]}
+        if name == "myapp_get_app":
+            part = args["target"]["part"]
+            if part == "palette":
+                return True, {"addresses": [{"intent": "colors", "item": "primary", "label": "Main color"},
+                                            {"intent": "colors", "item": "background", "label": "Background"}]}
+            return True, {"addresses": [{"intent": "fonts", "item": "titles", "label": "Titles"},
+                                        {"intent": "fonts", "item": "texts", "label": "Body"}]}
+        if name == "myapp_add":
+            a = args["add"]
+            if a["kind"] == "category":
+                self.sections[a["in"]] = [{"id": 77}]
+            return True, {"page_id": 500 + len(self.calls)}
+        if name == "content_get" and args.get("type") == "section":
+            return True, {"sections": [{"id": 9, "name": n, "categories": c} for n, c in self.sections.items()]}
+        if name == "content_get":
+            return True, {"items": []}
+        if name == "myapp_get_preview":
+            return True, "Preview: https://preview.goodbarber.example/abc"
+        return True, {"id": 1}
+
+
+def plan():
+    return AppPlan(
+        run_id="t", input=BusinessInput(name="Chez Test", url="https://chez-test.fr"), app_name="Chez Test",
+        profile=BusinessProfile(summary="Restaurant", category="restaurant"),
+        identity=VisualIdentity(primary="#112233"),
+        sections=[
+            Section(id="news", title="Actualités", type=SectionType.article, items=[
+                ContentItem(title="Nouvelle carte", body="Texte", source_url="https://chez-test.fr/a"),
+                ContentItem(title="Résumé IA", body="Texte IA", generated=True)]),
+            Section(id="agenda", title="Agenda", type=SectionType.events, items=[
+                ContentItem(title="Concert", date="2026-12-20"), ContentItem(title="Sans date")]),
+            Section(id="lieux", title="Nous trouver", type=SectionType.maps, items=[
+                ContentItem(title="Resto", address="1 rue", lat=41.9, lng=8.7), ContentItem(title="Sans GPS")]),
+            Section(id="about", title="À propos", type=SectionType.custom_page, items=[ContentItem(title="Histoire", body="Depuis 1990")]),
+        ])
+
+
+def test_publish_with_fake_server():
+    gb = FakeGB()
+    pub = McpPublisher(gb, plan(), log=lambda *_: None)
+    asyncio.run(pub.run())
+    names = [c[0] for c in gb.calls]
+    assert pub.app == {"app": "123"}
+    adds = [c[1]["add"] for c in gb.calls if c[0] == "myapp_add" and c[1]["add"]["kind"] == "page"]
+    assert [(a["name"], a["type"]) for a in adds] == [("Actualités", "articles"), ("Agenda", "events"),
+                                                     ("Nous trouver", "map"), ("À propos", "about_page")]
+    content = [c[1] for c in gb.calls if c[0] == "content_add"]
+    types = [c["type"] for c in content]
+    assert types.count("article") == 2 and types.count("event") == 1 and types.count("map") == 1 and "page" in types
+    ev = next(c for c in content if c["type"] == "event")
+    assert ev["all_day"] and ev["starts_at"].startswith("2026-12-20")
+    art = [c for c in content if c["type"] == "article"]
+    assert "Source" in art[0]["blocks"][-1]["text"] and "automatiquement" in art[1]["blocks"][-1]["text"]
+    col = next(c for c in gb.calls if c[0] == "myapp_change" and c[1]["target"].get("part") == "palette")
+    assert {"intent": "colors", "item": "primary", "value": "#112233"} in col[1]["changes"]
+    assert pub.preview_url == "https://preview.goodbarber.example/abc"
+    assert pub.stats["skipped"] == 2 and "myapp_get_preview" in names
+
+
+def test_helpers():
+    assert parse_date("2026-12-20T20:00")[0].hour == 20
+    assert parse_date("n'importe quoi")[0] is None
+    assert provenance_html(ContentItem(title="x", generated=True)).startswith("<p><em>Texte")
