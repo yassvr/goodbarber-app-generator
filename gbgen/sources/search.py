@@ -167,7 +167,9 @@ def social_profile(url: str, name: str) -> bool:
     handle = unicodedata.normalize("NFKD", parts[-1].lower()).encode("ascii", "ignore").decode()
     if re.search(r"\d{3,}$|[._-]\d{1,}$", handle) or re.search(r"(fan|fans|club|lovers|news)$", handle):
         return False
-    return any(t in handle for t in _tokens(name))
+    # nom complet (« marevivu ») : un seul mot commun ne suffit pas (« VivuNhaTrang » n'est pas « Mare Vivu »)
+    toks = _tokens(name)
+    return bool(toks) and sum(t in handle for t in toks) >= max(1, len(toks) - (len(toks) > 2))
 
 
 def official_guesses(name: str) -> list[str]:

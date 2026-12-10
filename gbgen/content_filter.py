@@ -3,8 +3,10 @@
 """
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
+from urllib.parse import urlparse
 
 # Racines de mots, sans accents, en minuscules (français + anglais)
 SENSITIVE = [
@@ -66,3 +68,72 @@ def clean_sections(sections, log=lambda *_: None):
                 keep.append(it)
         s.items = keep
     return warnings
+
+
+def _unescape(s):
+    """« &amp;#x27; » -> « ' » : on décode jusqu'à ce que le texte ne change plus."""
+    if not isinstance(s, str):
+        return s
+    for _ in range(3):
+        t = html.unescape(s)
+        if t == s:
+            break
+        s = t
+    return s
+
+
+def _img_key(url) -> str:
+    u = _unescape(str(url or "")).split("?")[0].split("#")[0].lower()
+    return re.sub(r"-\d{2,4}x\d{2,4}(?=\.\w+$)", "", u)
+
+
+def _host(u) -> str:
+    return (urlparse(u or "").hostname or "").replace("www.", "")
+
+
+def tidy_plan(plan, ev=None, log=lambda *_: None) -> None:
+    """Dernier nettoyage avant publication (après l'IA et les juges) : entités HTML décodées,
+    pas de doublon dans une rubrique (titre, texte ou image), pas de photo d'une page tierce."""
+    from .ai.fallback import about_entity
+    name = plan.input.name
+    from .sources.search import is_official
+    srcs = ev.sources if ev else []
+    official = {_host(plan.input.url)} | {_host(s.url) for s in srcs if getattr(s.kind, "value", s.kind) == "website"
+                                          or (s.url and is_official(s.url, name))}
+    official.discard("")
+    # pages de financeurs / partenaires (« Mare Vivu | HLD, groupe d'investissement ») : leur image est la leur
+    foreign = {s.url.rstrip("/") for s in srcs if s.url and _host(s.url) not in official
+               and re.search(r"invest|fonds|\bfunds?\b|capital|banque|\bbank|sponsor|mecen|partenaire|partner",
+                             _plain(f"{s.title} {s.url}"))}
+    foreign_imgs = {_img_key(a.url) for a in (ev.images if ev else []) if (a.source_url or "").rstrip("/") in foreign}
+    for sec in plan.sections:
+        for it in sec.items:
+            for f in ("title", "body", "summary", "image_url", "link", "source_url", "address"):
+                setattr(it, f, _unescape(getattr(it, f)))
+        keep, seen = [], set()
+        gallery = getattr(sec.type, "value", sec.type) == "gallery"
+        for it in sec.items:
+            if re.fullmatch(r"\s*(cat[ée]gorie principale|main category)\s*", it.title or "", re.I):
+                continue
+            if getattr(sec.type, "value", sec.type) == "video" and _host(it.source_url) not in official \
+                    and not about_entity(it.title or "", name, strict=True):
+                log(f"   · vidéo retirée (ne cite pas « {name} ») : {it.title[:60]}")
+                continue
+            if it.image_url and _img_key(it.image_url) in foreign_imgs:
+                if not gallery:
+                    it.image_url = None  # le texte reste, l'image du financeur part
+            if gallery and ((it.source_url or "").rstrip("/") in foreign or not it.image_url
+                            or _img_key(it.image_url) in foreign_imgs):
+                log(f"   · photo retirée de « {sec.title} » (page d'un financeur / partenaire) : {it.title[:60]}")
+                continue
+            keys = {"t:" + _plain(it.title).strip()}
+            if it.image_url and (gallery or not it.body):
+                keys.add("i:" + _img_key(it.image_url))
+            if len(_plain(it.body)) > 80:
+                keys.add("b:" + _plain(re.sub(r"<[^>]+>", " ", it.body))[:200])
+            if keys & seen:
+                log(f"   · doublon retiré de « {sec.title} » : {it.title[:60]}")
+                continue
+            seen |= keys
+            keep.append(it)
+        sec.items = keep

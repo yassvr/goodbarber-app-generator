@@ -182,3 +182,23 @@ def test_hero_slides_use_element_ids():
     assert {"intent": "link", "item": "link", "value": {"phone": "+33 1"}} in ch[0]["changes"]
     assert any(c["target"]["element"] == "link:222" and c["changes"][0]["value"] == "Galerie" for c in ch)
     assert [c[1]["target"]["element"] for c in gb.calls if c[0] == "myapp_remove"] == ["link:333"]
+
+
+def test_page_blocks_and_dedupe():
+    from gbgen.goodbarber.mcp_adapter import dedupe_blocks, page_blocks
+    ans = {"item": {"id": 1, "blocks": 3}, "blocks": {"items": [{"id": 11, "type": "text", "content": "<h2>A</h2><p>x</p>"},
+                                                                {"id": 12, "type": "text", "content": ""}]}}
+    assert [b["id"] for b in page_blocks(ans)] == [11, 12]
+    out = dedupe_blocks([{"kind": "text", "text": "<h2>A</h2><p>x</p>"}, {"kind": "text", "text": "<h2>A</h2> <p>x</p>"},
+                         {"kind": "text", "text": ""}, {"kind": "photo", "image": "https://a/i-768x431.jpg?w=1"},
+                         {"kind": "photo", "image": "https://a/i.jpg"}])
+    assert len(out) == 2
+
+
+def test_tidy_plan_unescape_and_duplicates():
+    from gbgen.content_filter import tidy_plan
+    p = plan()
+    p.sections[1].items = [p.sections[1].items[0].model_copy(update={"title": "L&amp;#x27;équipe"}),
+                           p.sections[1].items[0].model_copy(update={"title": "L'équipe"})]
+    tidy_plan(p)
+    assert [i.title for i in p.sections[1].items] == ["L'équipe"]

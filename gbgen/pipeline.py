@@ -176,6 +176,11 @@ def run(inp: BusinessInput, log: Log = print, fresh: bool = False, publish: bool
     else:
         log("5/6 Juges IA : aucun juge configuré (GOOGLE_API_KEY, GROQ_API_KEY ou MISTRAL_API_KEY)")
 
+    # nettoyage final (après l'IA et les juges) : entités HTML, doublons, photos de pages tierces
+    from .content_filter import tidy_plan
+    tidy_plan(plan, ev, log=log)
+    cache.save(rid, "app_plan", plan.model_dump())
+
     # 6. GoodBarber
     content = [x for x in plan.sections if x.type.value != "home" and x.items]
     if publish and not allowed:

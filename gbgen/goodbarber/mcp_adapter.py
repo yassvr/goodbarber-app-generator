@@ -355,6 +355,43 @@ def body_html(it: ContentItem) -> str:
     return b + provenance_html(it)
 
 
+def page_blocks(data) -> list[dict]:
+    """Blocs d'une page lue par content_get (réponse : blocks.items[] avec id, type, content)."""
+    out, seen = [], set()
+    for d in walk(data):
+        bl = d.get("blocks")
+        items = bl.get("items") if isinstance(bl, dict) else bl if isinstance(bl, list) else None
+        for b in items or []:
+            if isinstance(b, dict) and (bid := as_int(b.get("id") or b.get("block_id"))) and bid not in seen:
+                seen.add(bid)
+                out.append({**b, "id": bid})
+    return out
+
+
+def block_key(text) -> str:
+    """Clé de comparaison d'un bloc texte (sans balises, accents ni ponctuation)."""
+    t = norm(re.sub(r"<[^>]+>", " ", html.unescape(str(text or ""))))
+    return re.sub(r"\W+", " ", t).strip()[:200]
+
+
+def dedupe_blocks(blocks: list[dict]) -> list[dict]:
+    """Pas deux fois le même texte ni la même photo, pas de bloc texte vide."""
+    out, seen = [], set()
+    for b in blocks:
+        k = ("t:" + block_key(b.get("text"))) if b["kind"] == "text" else ("p:" + img_key(b.get("image")))
+        if k in ("t:", "p:") or k in seen:
+            continue
+        seen.add(k)
+        out.append(b)
+    return out
+
+
+def img_key(url) -> str:
+    """Même image malgré &amp;, paramètres de taille ou variantes -768x431."""
+    u = html.unescape(str(url or "")).split("?")[0].split("#")[0].lower()
+    return re.sub(r"-\d{2,4}x\d{2,4}(?=\.\w+$)", "", u)
+
+
 def blocks_for(it: ContentItem, with_photo=True) -> list[dict]:
     blocks = []
     if with_photo and usable_image(it.image_url):
@@ -393,6 +430,8 @@ class McpPublisher:
         self._img_shape: dict | None = None
         self._img_err = False  # ids des pages avec au moins un contenu publié
         self._photo_err_noted = False
+        self._block_shape: tuple | None = None
+        self._block_err_noted = False
         self.created_app_id: str | None = None  # ids des pages remplies par ce run  # noms (normalisés) des pages créées ou reprises par ce run
 
     def step(self, name: str, ok: bool, detail: Any = "") -> None:
@@ -641,6 +680,14 @@ class McpPublisher:
             return [], sid
         ids = ids_of(sec) if sec else []
         if ids:
+            # catégorie par défaut d'une page neuve (« Catégorie principale ») : affichée telle quelle dans l'app,
+            # on lui donne le nom de la page
+            cats = [c for c in (sec.get("categories") or []) if isinstance(c, dict)]
+            for c in cats:
+                if re.fullmatch(r"cat[ée]gorie principale|main category|default", norm(c.get("title") or c.get("name") or "")):
+                    await self.call("myapp_change", {"target": {"scope": "category", "item": str(c.get("id") or c.get("category_id"))},
+                                                     "changes": [{"intent": "texts", "item": "name", "value": page_name}]},
+                                    f"catégorie {page_name} (renommée)", quiet_ok=True)
             return ids, sid
         ok, added = await self.call("myapp_add", {"add": {"kind": "category", "in": page_name, "name": page_name}},
                                     f"catégorie {page_name}")
@@ -707,6 +754,24 @@ class McpPublisher:
             if items:
                 self.step(f"nettoyage {ctype}", True, f"{len(items)} publié(s), {n} retiré(s), {len(kept_titles)} gardé(s)")
 
+    async def remove_block(self, pid: int, bid: int) -> bool:
+        """Supprime un bloc d'une page ; la forme d'appel acceptée est retenue pour les suivants."""
+        shapes = [{"target": "block", "content_id": pid, "block_id": bid},
+                  {"target": "block", "content_id": pid, "block_ids": [bid]},
+                  {"content_id": pid, "block_id": bid}, {"target": "block", "block_id": bid}]
+        shapes.sort(key=lambda sh: tuple(sh) != self._block_shape)
+        first_err = None
+        for sh in shapes:
+            ok, data = await self.gb.call("content_remove", {**self.app, "type": "page", **sh})
+            if ok:
+                self._block_shape = tuple(sh)
+                return True
+            first_err = first_err or data
+        if not self._block_err_noted:
+            self._block_err_noted = True
+            self.step("suppression des anciens blocs", False, first_err)
+        return False
+
     async def remove_photo(self, cid: int, sid: int | None) -> bool:
         """Suppression d'une photo : la forme d'appel acceptée par le serveur est retenue pour les suivantes ;
         sinon on la passe en brouillon. La première erreur est notée pour le débogage."""
@@ -758,12 +823,14 @@ class McpPublisher:
                 # on remplace le contenu laissé par un run précédent au lieu de l'empiler
                 ok, cur = await self.gb.call("content_get", {**self.app, "type": "page", "content_id": pid,
                                                              "with_blocks": True})
-                old = [as_int(d.get("block_id") or d.get("id")) for d in walk(cur) if d.get("block_id")] if ok else []
-                old += [as_int(b.get("id")) for d in (walk(cur) if ok else []) if isinstance(d.get("blocks"), list)
-                        for b in d["blocks"] if isinstance(b, dict) and b.get("id") and as_int(b.get("id")) not in old]
-                for bid in [b for b in old if b]:
-                    await self.call("content_remove", {"type": "page", "content_id": pid, "block_id": bid},
-                                    f"ancien bloc {bid}", quiet_ok=True)
+                old_blocks = page_blocks(cur) if ok else []
+                left = [b for b in old_blocks if not await self.remove_block(pid, b["id"])]
+                if old_blocks:
+                    self.step(f"page {s.title} : anciens blocs", not left,
+                              f"{len(old_blocks) - len(left)} supprimé(s)" + (f", {len(left)} impossible(s)" if left else ""))
+                # si un ancien bloc n'a pas pu partir, on n'ajoute pas un texte qu'il contient déjà
+                have = {block_key(b.get("content")) for b in left}
+                blocks = dedupe_blocks([b for b in blocks if b["kind"] != "text" or block_key(b["text"]) not in have])
                 for k in range(0, len(blocks), 10):
                     ok, _ = await self.call("content_add", {"type": "page", "content_id": pid, "blocks": blocks[k:k + 10]},
                                             f"page {s.title} : blocs {k + 1}-{min(k + 10, len(blocks))}")
@@ -782,9 +849,9 @@ class McpPublisher:
                     and not (OTHER_PLACE.search(it.title) and name not in norm(it.title))]
             photos, seen_img = [], set()
             for it in good:
-                if it.image_url in seen_img:
+                if img_key(it.image_url) in seen_img:  # même image (variante de taille, &amp;)
                     continue
-                seen_img.add(it.image_url)
+                seen_img.add(img_key(it.image_url))
                 t = ("" if it.title.startswith("og:") else it.title[:240]) or self.plan.app_name
                 base, k = t, 2
                 while norm(t) in {norm(x["title"]) for x in photos}:  # titres uniques (le nettoyage garde un par titre)
@@ -979,7 +1046,8 @@ class McpPublisher:
         room = 20 - len(kept)
         for p in mine:
             # une page vide donnerait des vignettes grises sur l'accueil : seulement les pages remplies
-            if str(p.get("type") or "") in ("articles", "events", "photo_galleries", "videos", "map", "about_page", "") \
+            # une page « about_page » ne peut pas être un bloc de contenu : elle est reliée par le bandeau (navigation)
+            if str(p.get("type") or "") in ("articles", "events", "photo_galleries", "videos", "map", "") \
                     and str(p.get("id")) not in shown and str(p.get("id")) in self.filled:
                 if room <= 0:
                     self.step(f"bloc d'accueil {p.get('name')}", False, "accueil plein (20 blocs), bloc non ajouté")
@@ -1231,6 +1299,8 @@ class McpPublisher:
         core_titles = {norm(x.title) for x in self.plan.sections if x.id.split("-")[0] in CORE_IDS}
         ours_pages = sorted(((pid, pg) for pid, pg in pages.items() if pid in self.used_ids),
                             key=lambda x: (norm(x[1].get("name")) not in core_titles,
+                                           # pages « about » ensuite : elles n'ont pas de bloc d'accueil à elles
+                                           str(x[1].get("type")) != "about_page",
                                            str(x[1].get("type")) not in labels))
         k = 1
         for pid, pg in ours_pages:

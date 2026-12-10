@@ -25,6 +25,13 @@ def _as_url(ans: Optional[str]) -> Optional[str]:
     return None
 
 
+def _city_page(url: str, city_toks: list[str]) -> bool:
+    """Page propre à une ville (…/salle-de-sport/corte/) : la ville est un mot entier du chemin
+    (« mission-corseacare » ne compte pas pour « Corse »)."""
+    words = set(re.findall(r"[a-z0-9]+", search._ascii(urlparse(url or "").path)))
+    return bool(city_toks) and any(t in words for t in city_toks)
+
+
 def site_name(url: str, found: list[Source]) -> Optional[str]:
     """Nom de l'entité tel que l'écrit son site : le morceau de titre le plus proche du domaine."""
     import difflib
@@ -88,7 +95,7 @@ def _pick_site(inp: BusinessInput, found: list[Source], log, ask: Ask, depth: in
         c["blob"] += " " + blob
         if city_toks and any(t in blob for t in city_toks):
             c["city"] = True
-            if not any(t in search._ascii(c["url"]) for t in city_toks) and any(t in search._ascii(s.url) for t in city_toks):
+            if not _city_page(c["url"], city_toks) and _city_page(s.url, city_toks):
                 c["url"] = s.url  # page de la ville d'un réseau (…/corte/)
         c["foreign"] = c["foreign"] or (bool(inp.city) and search.is_foreign(s.url, s.text))
     for c in cands.values():
@@ -100,7 +107,7 @@ def _pick_site(inp: BusinessInput, found: list[Source], log, ask: Ask, depth: in
     best = ranked[0]
     for c in ranked:  # on part de l'accueil du site, sauf page propre à la ville (réseau / chaîne)
         u = urlparse(c["url"])
-        if not (city_toks and any(t in search._ascii(u.path) for t in city_toks)):
+        if not _city_page(c["url"], city_toks):
             c["url"] = f"{u.scheme}://{u.hostname}/"
     host = urlparse(best["url"]).hostname or best["url"]
     import difflib
@@ -178,7 +185,10 @@ def gather(inp: BusinessInput, log=lambda *_: None, ask: Ask = _no_ask) -> Evide
     if not url and not inp.city:
         url = search.guess_website(found, inp.name)
 
-    # 2. exploration du site web
+    # 2. exploration du site web : depuis l'accueil, sauf page de ville d'un réseau ou adresse donnée
+    if url and not inp.url and not _city_page(url, search._tokens(inp.city or "")):
+        u = urlparse(url if url.startswith("http") else f"https://{url}")
+        url = f"{u.scheme}://{u.hostname}/"
     if url:
         log(f"Exploration du site {url}...")
         website.crawl(url, ev, log=log)
