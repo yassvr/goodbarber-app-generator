@@ -267,7 +267,7 @@ export default function Home() {
 }
 
 const THEMES = [
-  { id: "terracotta", label: "Méditerranée", colors: ["#9e4224", "#ffcf6e", "#0d5c75"] },
+  { id: "terracotta", label: "Méditerranée", colors: ["#b9532f", "#ffcf6e", "#0d5c75"] },
   { id: "editorial", label: "Éditorial", colors: ["#ffffff", "#111111", "#d4330a"] },
   { id: "maquis", label: "Corse maquis", colors: ["#0b1d22", "#f2b635", "#2f6b4f"] },
   { id: "neon", label: "Agent néon", colors: ["#07070c", "#39ff88", "#8b6cff"] },
