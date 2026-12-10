@@ -25,6 +25,24 @@ def _as_url(ans: Optional[str]) -> Optional[str]:
     return None
 
 
+def site_name(url: str, found: list[Source]) -> Optional[str]:
+    """Nom de l'entité tel que l'écrit son site : le morceau de titre le plus proche du domaine."""
+    import difflib
+    host = urlparse(url).hostname or ""
+    core = search.host_core(url)
+    titles = [s.title for s in found if s.url and (urlparse(s.url).hostname or "") == host and s.title]
+    best, score = None, 0.0
+    for t in titles:
+        for part in re.split(r"\s[|\-–:·]\s", t):
+            part = part.strip()
+            if not part or len(part) > 40:
+                continue
+            r = difflib.SequenceMatcher(None, re.sub(r"[^a-z0-9]", "", search._ascii(part)), core).ratio()
+            if r > score:
+                best, score = part, r
+    return best if score >= 0.8 else None
+
+
 def _resolve(ans: Optional[str], cands: list[dict], opts: list[str], inp: BusinessInput, log,
              pool: Optional[list[dict]] = None) -> tuple[str, Optional[str]]:
     """Interprète la réponse de l'utilisateur : ("url", adresse) | ("none", None) | ("search", indice) | ("keep", None)."""
@@ -140,6 +158,16 @@ def gather(inp: BusinessInput, log=lambda *_: None, ask: Ask = _no_ask) -> Evide
     url = inp.url or _pick_site(inp, found, log, ask)
     if inp.city and not had_city:  # ville apprise par la réponse de l'utilisateur : même filtre
         found = [s for s in found if not search.is_foreign(s.url, f"{s.title} {s.text}")]
+    if url and not inp.url and search.name_similarity(url, inp.name) < 1.0:
+        # site choisi avec une orthographe différente (« vita liberta » -> vitaliberte.fr) : l'entité prend
+        # le nom du site, et réseaux / vidéos / presse sont recherchés à nouveau avec ce nom (sinon homonymes)
+        real = site_name(url, found)
+        if real and search._ascii(real) != search._ascii(inp.name):
+            log(f"  ✎ nom corrigé : « {inp.name} » → « {real} »")
+            inp.name = real
+            log("Recherche web (nom corrigé)...")
+            found = [s for s in search.discover(inp.name, inp.city, log=log)
+                     if not (inp.city and search.is_foreign(s.url, f"{s.title} {s.text}"))]
     if not url and search.provider():  # le site officiel n'est pas dans les résultats : on essaie nom.fr / nom.com
         for guess in search.official_guesses(inp.name):
             html = website.fetch_html(guess)
