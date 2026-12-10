@@ -74,7 +74,9 @@ Le contrat entre tout le monde : `gbgen/models.py`. On le modifie ensemble.
 
 L'étape 5 passe par le serveur MCP officiel `https://mcp.goodbarber.dev/v2/mcp` (OAuth 2.1, 34 outils).
 
-1. Dans le back-office de l'app : page **Public API / serveur MCP**, générer ou copier la **clé Public API**.
+1. Dans le back-office de l'app : page **Serveur MCP & API Publique**, noter l'adresse
+   `https://mcp.goodbarber.dev/v2/<id>/mcp` et mettre `<id>` dans `GOODBARBER_APP_ID` du `.env`
+   (le client utilise alors cette adresse propre à l'app). Créer un jeu de clés pour avoir la **clé Public API**.
 2. Se connecter une fois (le navigateur s'ouvre, coller la clé, valider) :
 
 ```powershell

@@ -212,6 +212,10 @@ class McpPublisher:
     async def resolve_app(self) -> bool:
         if config.GOODBARBER_CREATE_APP:
             return await self.create_app()
+        if config.GOODBARBER_MCP_PER_APP:  # adresse propre à l'app : pas d'argument app
+            self.app = {}
+            self.step("app", True, config.GOODBARBER_MCP_URL)
+            return True
         if config.GOODBARBER_APP_ID:
             self.app = {"app": config.GOODBARBER_APP_ID}
             self.step("app", True, config.GOODBARBER_APP_ID)
@@ -488,7 +492,7 @@ async def publish_async(plan: AppPlan, log) -> dict:
         pub = McpPublisher(gb, plan, log)
         await pub.run()
         return {"steps": pub.steps, "stats": pub.stats, "preview_url": pub.preview_url,
-                "app": pub.app.get("app") or ("brouillon" if pub.app.get("draft") else None)}
+                "app": pub.app.get("app") or config.GOODBARBER_APP_ID or ("brouillon" if pub.app.get("draft") else None)}
 
 
 def publish(plan: AppPlan, log) -> dict:

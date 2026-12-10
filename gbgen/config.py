@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -18,9 +19,18 @@ BRAVE_API_KEY = os.getenv("BRAVE_API_KEY", "")
 
 # GoodBarber via le serveur MCP officiel (OAuth : python gb_mcp.py login)
 GOODBARBER_MCP = os.getenv("GOODBARBER_MCP", "auto").lower()  # auto (si connecté) | on | off (dry-run)
-GOODBARBER_MCP_URL = os.getenv("GOODBARBER_MCP_URL", "https://mcp.goodbarber.dev/v2/mcp")
-GOODBARBER_APP_ID = os.getenv("GOODBARBER_APP_ID", "")
-GOODBARBER_TOKEN_FILE = os.getenv("GOODBARBER_TOKEN_FILE", str(ROOT / ".goodbarber_oauth.json"))
+GOODBARBER_APP_ID = os.getenv("GOODBARBER_APP_ID", "").strip()
+# Avec un id d'app, on utilise l'adresse propre à l'app (celle du back-office) : les outils n'y
+# prennent pas d'argument `app`. Sans id : adresse générique, l'app est choisie à l'exécution.
+GOODBARBER_MCP_URL = os.getenv("GOODBARBER_MCP_URL", "").strip() or (
+    f"https://mcp.goodbarber.dev/v2/{GOODBARBER_APP_ID}/mcp" if GOODBARBER_APP_ID
+    else "https://mcp.goodbarber.dev/v2/mcp")
+# Vrai si l'adresse désigne déjà une seule app (…/v2/<app_id>/mcp)
+GOODBARBER_MCP_PER_APP = bool(re.search(r"/v2/[0-9]+/mcp/?$", GOODBARBER_MCP_URL))
+# Un fichier de jetons par adresse de serveur (les jetons OAuth sont liés à l'adresse)
+GOODBARBER_TOKEN_FILE = os.getenv("GOODBARBER_TOKEN_FILE", "") or str(
+    ROOT / (f".goodbarber_oauth_{GOODBARBER_APP_ID}.json" if GOODBARBER_MCP_PER_APP and GOODBARBER_APP_ID
+            else ".goodbarber_oauth.json"))
 GOODBARBER_OAUTH_PORT = int(os.getenv("GOODBARBER_OAUTH_PORT", "8765"))
 GOODBARBER_CREATE_APP = os.getenv("GOODBARBER_CREATE_APP", "0") == "1"
 GOODBARBER_GENERATED_STATUS = os.getenv("GOODBARBER_GENERATED_STATUS", "published")  # published | draft

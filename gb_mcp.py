@@ -27,7 +27,7 @@ async def main(argv):
     async with GoodBarberMCP(log=print) as gb:
         if cmd in ("login", "apps"):
             if cmd == "login":
-                print(f"Connecté. Jetons enregistrés dans {token_file()}")
+                print(f"Connecté à {config.GOODBARBER_MCP_URL}. Jetons enregistrés dans {token_file()}")
             ok, data = await gb.call("myapp_get_app", {})
             show(data)
         elif cmd == "tools":
@@ -35,7 +35,7 @@ async def main(argv):
             out.write_text(json.dumps(gb.tools, indent=2, ensure_ascii=False), encoding="utf-8")
             print(f"{len(gb.tools)} outils : {', '.join(gb.tools)}\nSchémas : {out}")
         elif cmd == "app":
-            args = {"app": config.GOODBARBER_APP_ID} if config.GOODBARBER_APP_ID else {}
+            args = {"app": config.GOODBARBER_APP_ID} if config.GOODBARBER_APP_ID and not config.GOODBARBER_MCP_PER_APP else {}
             ok, data = await gb.call("myapp_get_app", args)
             show(data)
         elif cmd == "call":
