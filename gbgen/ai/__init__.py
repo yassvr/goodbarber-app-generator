@@ -67,6 +67,7 @@ def evidence_digest(inp: BusinessInput, ev: Evidence, max_chars: int = 30000) ->
         budget -= len(chunk)
         if budget <= 0:
             break
+    parts.append("\n# Fin des sources")  # repère : llm.fit_prompt raccourcit les sources, jamais la consigne
     return "\n".join(parts)
 
 

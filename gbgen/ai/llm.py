@@ -204,6 +204,61 @@ def _structured_gemini(model: Type[T], system: str, prompt: str, max_tokens: int
     raise RuntimeError(f"Gemini : réponse JSON invalide ou service indisponible ({str(last)[:200]})")
 
 
+# ---------- Limites de l'offre gratuite de Groq (jetons par minute, entrée + sortie demandée) ----------
+GROQ_LIMITS: dict[str, int] = {}  # limite apprise par modèle (« Limit 8000 » dans les erreurs 413/429)
+SRC_START, SRC_END = "\n# Sources", "\n# Fin des sources"
+
+
+def est_tokens(text: str) -> int:
+    """Estimation prudente (français + JSON) : ~3 caractères par jeton."""
+    return len(text) // 3 + 1
+
+
+def _join_sources(head: str, rest: list[str], per: int) -> str:
+    return head + "".join("\n## " + (c if len(c) <= per else c[:per] + "…") for c in rest)
+
+
+def fit_prompt(prompt: str, max_chars: int) -> str:
+    """Ramène la consigne sous max_chars en raccourcissant les SOURCES (chaque source garde son titre, son
+    adresse et son début), jamais les instructions qui suivent. En dernier recours, coupe le milieu."""
+    if len(prompt) <= max_chars:
+        return prompt
+    need = len(prompt) - max_chars
+    a = prompt.find(SRC_START)
+    b = prompt.find(SRC_END, a + 1) if a >= 0 else -1
+    if a >= 0 and b > a:
+        chunks = prompt[a:b].split("\n## ")
+        head, rest = chunks[0], chunks[1:]
+        if rest:
+            room = max(0, sum(len(c) for c in rest) - need)
+            per = max(120, room // len(rest))
+            while True:
+                out = prompt[:a] + _join_sources(head, rest, per) + prompt[b:]
+                if len(out) <= max_chars or len(rest) <= 3:
+                    break
+                rest = rest[:-1]  # encore trop long : on garde les premières sources (les plus pertinentes, 3 au moins)
+            if len(out) <= max_chars:
+                return out
+            prompt = out
+    # pas de repère : on garde le début et la fin (instructions), on coupe le milieu
+    keep_tail = min(len(prompt) // 3, max_chars // 2)
+    return prompt[: max(0, max_chars - keep_tail - 20)] + "\n…(raccourci)…\n" + prompt[-keep_tail:]
+
+
+def groq_budget(mdl: str, system: str, schema: str, max_tokens: int) -> tuple[int, int]:
+    """(caractères permis pour la consigne, jetons de sortie) pour tenir sous la limite gratuite du modèle."""
+    target = int(GROQ_LIMITS.get(mdl, config.GROQ_TPM) * 0.9)
+    out = min(max_tokens, max(2000, int(target * 0.45)))
+    fixed = est_tokens(system) + est_tokens(schema) + 60
+    return max(2000, (target - out - fixed) * 3), out
+
+
+def prompt_chars(model: Type[BaseModel], system: str, mdl: str, max_tokens: int) -> int:
+    """Place disponible pour une consigne envoyée à Groq (sert aux juges pour dimensionner leur dossier)."""
+    schema = json.dumps(_inline_refs(model.model_json_schema()), ensure_ascii=False)
+    return groq_budget(mdl, system, schema, max_tokens)[0]
+
+
 def _openai_models(name: str) -> list[str]:
     """Modèles essayés dans l'ordre pour un service compatible OpenAI (Groq : modèle principal puis secours)."""
     if name == "groq":
@@ -243,6 +298,20 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
     reasoning = bool(re.search(r"gpt-oss|qwen3|deepseek-r1|o\d", mdl, re.I))
     if reasoning:
         max_tokens = max(max_tokens, 4000)  # la réflexion consomme une partie du budget
+    groq = "groq.com" in base
+    wanted = max_tokens
+
+    def fit(p: str) -> str:
+        """Groq gratuit : la requête (consigne + réponse demandée) doit tenir sous la limite par minute :
+        on la dimensionne AVANT l'envoi au lieu d'enchaîner les refus."""
+        nonlocal max_tokens
+        if not groq:
+            return p
+        chars, max_tokens = groq_budget(mdl, system, schema, wanted)
+        out = fit_prompt(p, chars)
+        if len(out) < len(p):
+            log_error(f"{name} {mdl} consigne ajustée", f"{len(p)} -> {len(out)} caractères, sortie {max_tokens} jetons")
+        return out
 
     def body(p: str) -> dict:
         b = {"model": mdl,
@@ -260,7 +329,7 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
         return b
 
     last: Exception | None = None
-    cur = prompt
+    cur = fit(prompt)
     waits = iter((2, 5, 10))
     for _ in range(7):
         try:
@@ -273,12 +342,22 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
                 break
             cancel.sleep(w)
             continue
-        too_big = r.status_code == 413 or (r.status_code == 429 and re.search(r"too large|Requested \d+", r.text, re.I))
+        # 413 / « Request too large » : la requête seule dépasse la limite. (« Used N » = quota de la minute en cours :
+        # ce n'est pas la taille, on attend plus bas.)
+        too_big = r.status_code == 413 or (r.status_code == 429 and re.search(r"too large", r.text, re.I)
+                                           and not re.search(r"Used \d+", r.text))
         if too_big:
             last = RuntimeError(f"HTTP {r.status_code} requête trop grosse")
             log_error(f"{name} {mdl} requête trop grosse", r.text[:600])
             m = re.search(r"Limit (\d+), Requested (\d+)", r.text)
             over = int(m.group(2)) - int(m.group(1)) if m else None
+            if groq:
+                # limite apprise pour ce modèle (resserrée si l'estimation était optimiste) : consigne recalculée
+                lim = int(m.group(1)) if m else GROQ_LIMITS.get(mdl, config.GROQ_TPM)
+                prev = GROQ_LIMITS.get(mdl)
+                GROQ_LIMITS[mdl] = int(min(lim, prev or lim) * 0.85)
+                cur = fit(cur)
+                continue
             # 1) moins de place réservée à la réponse (jamais sous 2500), 2) consigne raccourcie par la fin
             if max_tokens > 2500:
                 cut = over + 200 if over else max_tokens // 2
@@ -288,15 +367,20 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
                     continue
             if len(cur) > 3000:
                 keep = 1 - min(0.6, ((over or 0) * 4 + 1500) / len(cur)) if over else 0.55
-                cur = cur[: int(len(cur) * keep)]  # le résumé des sources est en tête : on coupe la fin
+                cur = fit_prompt(cur, int(len(cur) * keep))  # sources raccourcies, consigne gardée
                 continue
             break
         if r.status_code in (429, 500, 502, 503, 504):
-            last = RuntimeError(f"HTTP {r.status_code}")
+            last = RuntimeError(f"HTTP {r.status_code}" + (" quota" if r.status_code == 429 else ""))
             log_error(f"{name} {mdl} HTTP {r.status_code}", r.text[:1000])
             w = next(waits, None)
             if w is None:
                 break
+            try:  # quota par minute : Groq indique combien de secondes attendre
+                m = re.search(r"try again in ([\d.]+)s", r.text)
+                w = max(w, min(30.0, float(r.headers.get("retry-after") or (m.group(1) if m else 0))))
+            except ValueError:
+                pass
             cancel.sleep(w)
             continue
         if r.status_code >= 400:
@@ -310,7 +394,12 @@ def _openai_call(model: Type[T], system: str, prompt: str, max_tokens: int, name
             last = RuntimeError(f"réponse vide (finish_reason={reason})")
             log_error(f"{name} {mdl} réponse vide", f"finish_reason={reason}")
             if reason == "length" and max_tokens < 16000:
-                max_tokens = min(max_tokens * 2, 16000)  # budget épuisé (souvent en réflexion) : on l'agrandit
+                # budget épuisé (souvent en réflexion) : on l'agrandit ; chez Groq, la consigne est raccourcie d'autant
+                wanted = max_tokens = min(max_tokens * 2, 16000)
+                if groq:
+                    lim = int(GROQ_LIMITS.get(mdl, config.GROQ_TPM) * 0.9)
+                    max_tokens = min(wanted, int(lim * 0.7))
+                    cur = fit_prompt(cur, max(2000, (lim - max_tokens - est_tokens(system + schema)) * 3))
                 continue
             if next(waits, None) is None:
                 break

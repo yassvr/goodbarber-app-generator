@@ -53,3 +53,23 @@ def test_length_doubles_budget(monkeypatch):
     monkeypatch.setattr(httpx, "post", post)
     assert llm._structured_openai(Out, "s", "p", 3000, name="j", endpoint=("k", "http://g", "openai/gpt-oss-120b")).ok
     assert seen == [4000, 8000]
+
+
+def test_fit_prompt_keeps_instructions_and_some_sources():
+    p = "# Entreprise X\n# Sources" + "".join(f"\n## [website] http://s{i} | T\n" + "z" * 4000 for i in range(10)) \
+        + "\n# Fin des sources\n\nCONSIGNE FINALE"
+    out = llm.fit_prompt(p, 6000)
+    assert len(out) <= 6000 and out.endswith("CONSIGNE FINALE") and out.count("## [website]") >= 3
+
+
+def test_groq_prompt_sized_before_sending(monkeypatch):
+    monkeypatch.setattr(config, "GROQ_TPM", 8000)
+    sent = []
+
+    def post(url, json=None, **kw):
+        sent.append(len(json["messages"][1]["content"]) // 3 + json["max_completion_tokens"])
+        return _resp(200, _content('{"ok": true}'))
+    monkeypatch.setattr(httpx, "post", post)
+    p = "# Sources" + "".join(f"\n## s{i}\n" + "z" * 5000 for i in range(12)) + "\n# Fin des sources\nFais-le."
+    llm._structured_openai(Out, "s", p, 12000, name="g", endpoint=("k", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b"))
+    assert len(sent) == 1 and sent[0] < 8000  # une seule requête, déjà sous la limite
